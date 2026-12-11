@@ -194,7 +194,7 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(18.dp))
             Label("MAX Voice Assistant", Color.White, 18, true)
             Label(
-                if (on) "Chalu hai - screen par bubble dekho" else "Band hai - chalane ke liye power dabao",
+                if (on) "Chalu hai - 'Hey Siri' bolo ya bubble dabao" else "Band hai - chalane ke liye power dabao",
                 Color(0xFF8FA8E8),
                 13,
                 false
@@ -299,7 +299,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + Transparent Edge Glow + Bubble + Voice Loop
+//  Foreground Service + "Hey Siri" Wake-Word + Edge Glow + Voice Loop
 // =====================================================================
 
 class MaxService : Service() {
@@ -313,6 +313,7 @@ class MaxService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var brain: MaxBrain
+    private lateinit var wakeEngine: WakeWordEngine
 
     private var windowManager: WindowManager? = null
     private var bubble: TextView? = null
@@ -322,6 +323,11 @@ class MaxService : Service() {
     override fun onCreate() {
         super.onCreate()
         brain = MaxBrain(this)
+        wakeEngine = WakeWordEngine(this) {
+            scope.launch {
+                triggerAssistant()
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? {
@@ -335,12 +341,13 @@ class MaxService : Service() {
         }
         startAsForeground()
         showBubble()
+        wakeEngine.start()
         running.value = true
         return START_NOT_STICKY
     }
 
     private fun startAsForeground() {
-        val n = buildNotification("Max taiyar hai - bubble dabao")
+        val n = buildNotification("'Hey Siri' bolo ya bubble dabao")
         if (Build.VERSION.SDK_INT >= 30) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
@@ -500,7 +507,7 @@ class MaxService : Service() {
                 }
                 if (event.action == MotionEvent.ACTION_UP) {
                     if (!moved) {
-                        onBubbleTapped()
+                        triggerAssistant()
                     }
                     return true
                 }
@@ -512,25 +519,29 @@ class MaxService : Service() {
         bubble = tv
     }
 
-    private fun onBubbleTapped() {
-        // Agar pehle se chal raha hai toh rok do
+    private fun triggerAssistant() {
+        // Agar pehle se chal raha hai toh rok kar wapas wake-word sunne do
         if (activeJob?.isActive == true) {
             activeJob?.cancel()
             brain.stopSpeaking()
             hideEdgeGlow()
             bubble?.background = circle(0xFF1565C0.toInt())
-            updateNotif("Max taiyar hai - bubble dabao")
+            updateNotif("'Hey Siri' bolo ya bubble dabao")
+            wakeEngine.resume()
             return
         }
+
+        // Wake-word mic ko pause karo taaki command mic ko poora access mile
+        wakeEngine.pause()
 
         activeJob = scope.launch {
             try {
                 // 1. Screen ke charon taraf glowing light ON + Bubble Green
                 showEdgeGlow()
                 bubble?.background = circle(0xFF2E7D32.toInt())
-                updateNotif("Max: Batao Boss, kya karna hai?")
+                updateNotif("Max: बताओ बॉस, क्या करना है?")
 
-                // 2. "Batao Boss, kya karna hai?" bole
+                // 2. "बताओ बॉस, क्या करना है?" bole
                 brain.speakGreeting()
 
                 // 3. Bina beep ke user ki command sune
@@ -538,7 +549,6 @@ class MaxService : Service() {
                 val wav = brain.recordCommandWav()
 
                 if (wav == null) {
-                    updateNotif("Max taiyar hai - bubble dabao")
                     return@launch
                 }
 
@@ -554,7 +564,8 @@ class MaxService : Service() {
                 withContext(Dispatchers.Main) {
                     hideEdgeGlow()
                     bubble?.background = circle(0xFF1565C0.toInt())
-                    updateNotif("Max taiyar hai - bubble dabao")
+                    updateNotif("'Hey Siri' bolo ya bubble dabao")
+                    wakeEngine.resume()
                 }
             }
         }
@@ -562,6 +573,7 @@ class MaxService : Service() {
 
     override fun onDestroy() {
         activeJob?.cancel()
+        wakeEngine.stop()
         brain.stopSpeaking()
         hideEdgeGlow()
         val tv = bubble
@@ -569,7 +581,7 @@ class MaxService : Service() {
         if (tv != null && wm != null) {
             try {
                 wm.removeView(tv)
-            } catch (_: Exception) {
+             } catch (_: Exception) {
             }
         }
         bubble = null
