@@ -60,6 +60,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
@@ -86,8 +93,6 @@ class MainActivity : ComponentActivity() {
         tick.value = tick.value + 1
     }
 
-    // ---------------- permission checks ----------------
-
     private fun hasMic(t: Int): Boolean {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
@@ -107,8 +112,6 @@ class MainActivity : ComponentActivity() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         return pm.isIgnoringBatteryOptimizations(packageName)
     }
-
-    // ---------------- actions ----------------
 
     private fun askOverlay() {
         val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))
@@ -132,8 +135,6 @@ class MainActivity : ComponentActivity() {
         }
         ContextCompat.startForegroundService(this, Intent(this, MaxService::class.java))
     }
-
-    // ---------------- UI ----------------
 
     @Composable
     private fun MaxApp() {
@@ -298,7 +299,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + floating bubble
+//  Foreground Service + Transparent Edge Glow + Bubble + Voice Loop
 // =====================================================================
 
 class MaxService : Service() {
@@ -310,9 +311,18 @@ class MaxService : Service() {
         private const val ACTION_STOP = "com.vishal.max.STOP"
     }
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var brain: MaxBrain
+
     private var windowManager: WindowManager? = null
     private var bubble: TextView? = null
-    private var listening = false
+    private var glowView: EdgeGlowView? = null
+    private var activeJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        brain = MaxBrain(this)
+    }
 
     override fun onBind(intent: Intent?): IBinder? {
         return null
@@ -369,6 +379,11 @@ class MaxService : Service() {
         return builder.build()
     }
 
+    private fun updateNotif(text: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
     private fun circle(color: Int): GradientDrawable {
         val g = GradientDrawable()
         g.shape = GradientDrawable.OVAL
@@ -377,10 +392,50 @@ class MaxService : Service() {
         return g
     }
 
-    private fun showBubble() {
-        if (bubble != null) {
-            return
+    private fun showEdgeGlow() {
+        if (glowView != null) return
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+        windowManager = wm
+
+        @Suppress("DEPRECATION")
+        val type = if (Build.VERSION.SDK_INT >= 26) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_PHONE
         }
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+
+        val gv = EdgeGlowView(this)
+        try {
+            wm.addView(gv, lp)
+            glowView = gv
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideEdgeGlow() {
+        val gv = glowView ?: return
+        val wm = windowManager
+        try {
+            wm?.removeView(gv)
+        } catch (_: Exception) {
+        }
+        glowView = null
+    }
+
+    private fun showBubble() {
+        if (bubble != null) return
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
 
@@ -411,7 +466,7 @@ class MaxService : Service() {
         tv.textSize = 24f
         tv.setTextColor(0xFFFFFFFF.toInt())
         tv.isSoundEffectsEnabled = false
-        tv.elevation = 12f * density
+        tv.elevation = 14f * density
         tv.background = circle(0xFF1565C0.toInt())
 
         tv.setOnTouchListener(object : View.OnTouchListener {
@@ -445,7 +500,7 @@ class MaxService : Service() {
                 }
                 if (event.action == MotionEvent.ACTION_UP) {
                     if (!moved) {
-                        toggleListening()
+                        onBubbleTapped()
                     }
                     return true
                 }
@@ -457,30 +512,69 @@ class MaxService : Service() {
         bubble = tv
     }
 
-    private fun toggleListening() {
-        listening = !listening
-        val tv = bubble
-        if (tv != null) {
-            tv.background = circle(if (listening) 0xFF2E7D32.toInt() else 0xFF1565C0.toInt())
+    private fun onBubbleTapped() {
+        // Agar pehle se chal raha hai toh rok do
+        if (activeJob?.isActive == true) {
+            activeJob?.cancel()
+            brain.stopSpeaking()
+            hideEdgeGlow()
+            bubble?.background = circle(0xFF1565C0.toInt())
+            updateNotif("Max taiyar hai - bubble dabao")
+            return
         }
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(
-            NOTIF_ID,
-            buildNotification(if (listening) "Max sun raha hai..." else "Max taiyar hai - bubble dabao")
-        )
+
+        activeJob = scope.launch {
+            try {
+                // 1. Screen ke charon taraf glowing light ON + Bubble Green
+                showEdgeGlow()
+                bubble?.background = circle(0xFF2E7D32.toInt())
+                updateNotif("Max: Batao Boss, kya karna hai?")
+
+                // 2. "Batao Boss, kya karna hai?" bole
+                brain.speakGreeting()
+
+                // 3. Bina beep ke user ki command sune
+                updateNotif("Max sun raha hai... boliye Boss")
+                val wav = brain.recordCommandWav()
+
+                if (wav == null) {
+                    updateNotif("Max taiyar hai - bubble dabao")
+                    return@launch
+                }
+
+                // 4. Gemini se jawab laaye
+                bubble?.background = circle(0xFF6A1B9A.toInt())
+                updateNotif("Max soch raha hai...")
+                val reply = brain.askGeminiWithAudio(wav)
+
+                // 5. Cartesia ki awaaz mein jawab bole
+                updateNotif("Max bol raha hai...")
+                brain.speakText(reply)
+            } finally {
+                withContext(Dispatchers.Main) {
+                    hideEdgeGlow()
+                    bubble?.background = circle(0xFF1565C0.toInt())
+                    updateNotif("Max taiyar hai - bubble dabao")
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
+        activeJob?.cancel()
+        brain.stopSpeaking()
+        hideEdgeGlow()
         val tv = bubble
         val wm = windowManager
         if (tv != null && wm != null) {
             try {
                 wm.removeView(tv)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             }
         }
         bubble = null
         running.value = false
+        scope.cancel()
         super.onDestroy()
     }
 }
