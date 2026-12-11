@@ -33,8 +33,13 @@ class MaxBrain(private val context: Context) {
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    // Cartesia Native Indian Hindi Voice (Saaf Indian accent ke liye)
-    private val voiceId = "28ca2041-5dda-42df-812c-f2aaea91810f"
+    // Verified Cartesia Voice IDs (Pehli Hindi/Multilingual, doosri backup)
+    private val voiceIds = listOf(
+        "95d51f79-c397-46f9-b49a-23763d3eaa2d", // Arushi (Indian Hindi Female)
+        "3b554273-4299-48b9-9aaf-eefd438e3941", // Indian Lady (Hindi/English)
+        "694f9389-aac1-45b6-b726-9d9369183238"  // Fallback Multilingual
+    )
+
     private var currentTrack: AudioTrack? = null
 
     fun stopSpeaking() {
@@ -47,11 +52,8 @@ class MaxBrain(private val context: Context) {
         currentTrack = null
     }
 
-    /**
-     * "बताओ बॉस, क्या करना है?" ko native Hindi voice mein generate karke cache karta hai.
-     */
     suspend fun speakGreeting() = withContext(Dispatchers.IO) {
-        val cacheFile = File(context.cacheDir, "max_greeting_hi_v2.pcm")
+        val cacheFile = File(context.cacheDir, "max_greeting_hi_v3.pcm")
         if (cacheFile.exists() && cacheFile.length() > 1000) {
             playPcm(cacheFile.readBytes())
             return@withContext
@@ -226,9 +228,19 @@ class MaxBrain(private val context: Context) {
         val apiKey = BuildConfig.CARTESIA_API_KEY
         if (apiKey.isBlank()) return null
 
+        for (id in voiceIds) {
+            val pcm = callCartesiaSingleVoice(apiKey, id, text)
+            if (pcm != null && pcm.size > 1000) {
+                return pcm
+            }
+        }
+        return null
+    }
+
+    private fun callCartesiaSingleVoice(apiKey: String, id: String, text: String): ByteArray? {
         val voiceObj = JSONObject().apply {
             put("mode", "id")
-            put("id", voiceId)
+            put("id", id)
         }
         val outFormat = JSONObject().apply {
             put("container", "raw")
