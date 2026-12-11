@@ -1,3 +1,5 @@
+package com.vishal.max
+
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -59,13 +61,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
-
-// =====================================================================
-//  MAX AI - Step 1 + Step 2
-//  UI + permissions + Foreground Service + floating bubble
-//  Is file mein koi named argument nahi hai.
-//  Package line apni purani file wali hi rehne do (package com.vishal.max)
-// =====================================================================
 
 class MainActivity : ComponentActivity() {
 
@@ -473,7 +468,6 @@ class MaxService : Service() {
             NOTIF_ID,
             buildNotification(if (listening) "Max sun raha hai..." else "Max taiyar hai - bubble dabao")
         )
-        // STEP 3: yahin se AudioRecord mic stream + Gemini Live shuru / band hoga
     }
 
     override fun onDestroy() {
