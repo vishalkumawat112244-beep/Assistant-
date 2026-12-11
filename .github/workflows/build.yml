@@ -22,6 +22,14 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Download Offline Vosk Model
+        run: |
+          mkdir -p app/src/main/assets
+          curl -L -o vosk-model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q vosk-model.zip -d app/src/main/assets
+          mv app/src/main/assets/vosk-model-small-en-us-0.15 app/src/main/assets/model-en-us
+          rm vosk-model.zip
+
       - name: Build Debug APK
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
