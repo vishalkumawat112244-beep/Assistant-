@@ -25,6 +25,14 @@ import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
+data class BrainDecision(
+    val userSaid: String,
+    val action: String,
+    val target: String,
+    val extra: String,
+    val reply: String
+)
+
 class MaxBrain(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
@@ -33,11 +41,10 @@ class MaxBrain(private val context: Context) {
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    // Verified Cartesia Voice IDs (Pehli Hindi/Multilingual, doosri backup)
     private val voiceIds = listOf(
-        "95d51f79-c397-46f9-b49a-23763d3eaa2d", // Arushi (Indian Hindi Female)
-        "3b554273-4299-48b9-9aaf-eefd438e3941", // Indian Lady (Hindi/English)
-        "694f9389-aac1-45b6-b726-9d9369183238"  // Fallback Multilingual
+        "95d51f79-c397-46f9-b49a-23763d3eaa2d",
+        "3b554273-4299-48b9-9aaf-eefd438e3941",
+        "694f9389-aac1-45b6-b726-9d9369183238"
     )
 
     private var currentTrack: AudioTrack? = null
@@ -156,10 +163,10 @@ class MaxBrain(private val context: Context) {
         return@withContext pcmToWav(pcmBytes, sampleRate)
     }
 
-    suspend fun askGeminiWithAudio(wavBytes: ByteArray): String = withContext(Dispatchers.IO) {
+    suspend fun thinkWithMemory(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
         val apiKey = BuildConfig.GEMINI_API_KEY
         if (apiKey.isBlank()) {
-            return@withContext "बॉस, जेमिनी एपीआई की सेट नहीं है।"
+            return@withContext BrainDecision("", "chat", "", "", "बॉस, जेमिनी एपीआई की सेट नहीं है।")
         }
 
         val b64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
@@ -169,12 +176,30 @@ class MaxBrain(private val context: Context) {
             put("data", b64Audio)
         }
         val audioPart = JSONObject().apply { put("inline_data", inlineData) }
-        val textPart = JSONObject().apply {
-            put(
-                "text",
-                "User ne yeh voice command di hai. Iska seedha, chhota (1 se 2 line) aur natural Hindi (Devanagari script mein) jawab do. User ko बॉस bula sakte ho. English shabdon ko bhi Hindi Devanagari mein likho taaki voice engine saaf bole. Markdown symbols (*, #) mat lagao."
-            )
-        }
+
+        val instruction = """
+$memoryContext
+
+Upar di gayi pichhli baatcheet ko dhyan mein rakhte hue user ki is nayi voice command ko samjho aur SIRF ek valid JSON object return karo (bina ```json markdown ke).
+JSON format exact aisa hona chahiye:
+{
+  "user_said": "user ne jo bola uska saaf text",
+  "action": "open_app | youtube_search | google_search | call | whatsapp | torch | settings | chat",
+  "target": "app ka naam, ya search query, ya phone number, ya on/off",
+  "extra": "agar whatsapp message ya koi extra detail ho toh yahan likho, warna khali chhodo",
+  "reply": "Devanagari Hindi mein chhota (1-2 line) aur natural jawab, user ko बॉस bulao. English shabdon ko bhi Hindi Devanagari mein likho."
+}
+
+Rules:
+- Agar user bole 'YouTube open karo' -> action: "open_app", target: "youtube", reply: "ठीक है बॉस, यूट्यूब खोल रहा हूँ।"
+- Agar user bole 'YouTube par Arijit Singh ke gaane chalao' ya pehle YouTube khola tha aur ab bole 'is par comedy video chalao' -> action: "youtube_search", target: "Arijit Singh songs" (ya "comedy video").
+- Agar user bole 'WhatsApp kholo' -> action: "open_app", target: "whatsapp".
+- Agar user bole 'Flashlight on karo' -> action: "torch", target: "on".
+- Agar user pichhli baat ke baare mein pooche ('maine abhi kya bola tha', 'tumne kya khola tha') -> memory dekh kar action: "chat" aur reply mein sahi jawab do.
+- Agar koi normal sawal pooche -> action: "chat".
+        """.trimIndent()
+
+        val textPart = JSONObject().apply { put("text", instruction) }
 
         val parts = JSONArray().apply {
             put(audioPart)
@@ -186,7 +211,7 @@ class MaxBrain(private val context: Context) {
         val sysPart = JSONObject().apply {
             put(
                 "text",
-                "तुम मैक्स हो, एक स्मार्ट और फ्रेंडली इंडियन एआई वॉइस असिस्टेंट। जवाब हमेशा देवनागरी हिंदी में, छोटा और बोलने लायक दो।"
+                "तुम मैक्स हो, एक स्मार्ट इंडियन एआई फोन असिस्टेंट जिसके पास मेमोरी है और जो फोन के ऐप्स और सेटिंग्स चला सकता है। हमेशा वैलिड JSON में ही जवाब दो।"
             )
         }
         val sysInst = JSONObject().apply { put("parts", JSONArray().put(sysPart)) }
@@ -196,7 +221,7 @@ class MaxBrain(private val context: Context) {
             put("contents", contents)
         }
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+        val url = "[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey)"
         val req = Request.Builder()
             .url(url)
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
@@ -206,10 +231,10 @@ class MaxBrain(private val context: Context) {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext "माफ करना बॉस, अभी जवाब नहीं मिल पाया।"
+                    return@withContext BrainDecision("", "chat", "", "", "माफ करना बॉस, अभी जवाब नहीं मिल पाया।")
                 }
                 val root = JSONObject(raw)
-                val reply = root.optJSONArray("candidates")
+                val rawText = root.optJSONArray("candidates")
                     ?.optJSONObject(0)
                     ?.optJSONObject("content")
                     ?.optJSONArray("parts")
@@ -217,10 +242,34 @@ class MaxBrain(private val context: Context) {
                     ?.optString("text", "")
                     .orEmpty()
                     .trim()
-                return@withContext if (reply.isNotEmpty()) reply else "बॉस, मैं समझ नहीं पाया, फिर से बोलिए।"
+
+                return@withContext parseDecision(rawText)
             }
         } catch (_: Exception) {
-            return@withContext "इंटरनेट कनेक्शन चेक करो बॉस।"
+            return@withContext BrainDecision("", "chat", "", "", "इंटरनेट कनेक्शन चेक करो बॉस।")
+        }
+    }
+
+    private fun parseDecision(rawText: String): BrainDecision {
+        val cleaned = rawText
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        return try {
+            val start = cleaned.indexOf('{')
+            val end = cleaned.lastIndexOf('}')
+            val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+            val obj = JSONObject(jsonStr)
+            BrainDecision(
+                userSaid = obj.optString("user_said", "Voice command"),
+                action = obj.optString("action", "chat"),
+                target = obj.optString("target", ""),
+                extra = obj.optString("extra", ""),
+                reply = obj.optString("reply", "ठीक है बॉस।")
+            )
+        } catch (_: Exception) {
+            BrainDecision("Voice command", "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
         }
     }
 
