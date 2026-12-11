@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
                 if (tab.value == 0) {
                     HomeTab(on, hasMic(refresh), hasNotif(refresh), hasOverlay(refresh), hasBattery(refresh))
                 } else if (tab.value == 1) {
-                    PlaceholderTab("History")
+                    HistoryTab(refresh)
                 } else if (tab.value == 2) {
                     PlaceholderTab("Settings")
                 } else {
@@ -217,6 +217,74 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(10.dp))
             PermRow("Battery: Unrestricted (zaroori)", battery) {
                 askBattery()
+            }
+        }
+    }
+
+    @Composable
+    private fun HistoryTab(refreshTick: Int) {
+        val mem = remember(refreshTick) { MaxMemory(this) }
+        val items = remember(refreshTick) { mem.getAllItems().reversed() }
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                Arrangement.SpaceBetween,
+                Alignment.CenterVertically
+            ) {
+                Label("Max Memory & History", Color.White, 20, true)
+                if (items.isNotEmpty()) {
+                    Label(
+                        "Clear",
+                        Color(0xFFFF8A80),
+                        13,
+                        true
+                    )
+                }
+            }
+            if (items.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF1A3366))
+                        .clickable {
+                            mem.clear()
+                            tick.value = tick.value + 1
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Label("Memory Saaf Karein", Color(0xFFFFB74D), 12, true)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+
+            if (items.isEmpty()) {
+                Label("Abhi tak koi baatcheet save nahi hui hai, Boss.", Color(0xFF8FA8E8), 14, false)
+            } else {
+                for (item in items) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF12254D))
+                            .padding(14.dp)
+                    ) {
+                        Label(item.time, Color(0xFF7F90B8), 11, false)
+                        Spacer(Modifier.height(4.dp))
+                        Label("Boss: ${item.userSaid}", Color.White, 14, true)
+                        Spacer(Modifier.height(4.dp))
+                        Label("Action: ${item.actionDone}", Color(0xFF2EE6A6), 12, false)
+                        Spacer(Modifier.height(4.dp))
+                        Label("Max: ${item.maxReplied}", Color(0xFFB0C4FF), 13, false)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
             }
         }
     }
@@ -299,7 +367,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + "Hey Siri" Wake-Word + Edge Glow + Voice Loop
+//  Foreground Service + "Hey Siri" + Memory + Real Task Execution
 // =====================================================================
 
 class MaxService : Service() {
@@ -313,6 +381,8 @@ class MaxService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var brain: MaxBrain
+    private lateinit var memory: MaxMemory
+    private lateinit var executor: MaxActionExecutor
     private lateinit var wakeEngine: WakeWordEngine
 
     private var windowManager: WindowManager? = null
@@ -323,6 +393,8 @@ class MaxService : Service() {
     override fun onCreate() {
         super.onCreate()
         brain = MaxBrain(this)
+        memory = MaxMemory(this)
+        executor = MaxActionExecutor(this)
         wakeEngine = WakeWordEngine(this) {
             scope.launch {
                 triggerAssistant()
@@ -520,7 +592,6 @@ class MaxService : Service() {
     }
 
     private fun triggerAssistant() {
-        // Agar pehle se chal raha hai toh rok kar wapas wake-word sunne do
         if (activeJob?.isActive == true) {
             activeJob?.cancel()
             brain.stopSpeaking()
@@ -531,35 +602,42 @@ class MaxService : Service() {
             return
         }
 
-        // Wake-word mic ko pause karo taaki command mic ko poora access mile
         wakeEngine.pause()
 
         activeJob = scope.launch {
             try {
-                // 1. Screen ke charon taraf glowing light ON + Bubble Green
+                // 1. Screen edge glow ON + Bubble Green
                 showEdgeGlow()
                 bubble?.background = circle(0xFF2E7D32.toInt())
                 updateNotif("Max: बताओ बॉस, क्या करना है?")
 
-                // 2. "बताओ बॉस, क्या करना है?" bole
+                // 2. Greeting bole
                 brain.speakGreeting()
 
-                // 3. Bina beep ke user ki command sune
+                // 3. Bina beep ke command sune
                 updateNotif("Max sun raha hai... boliye Boss")
                 val wav = brain.recordCommandWav()
-
                 if (wav == null) {
                     return@launch
                 }
 
-                // 4. Gemini se jawab laaye
+                // 4. Memory ke saath Gemini se decision le
                 bubble?.background = circle(0xFF6A1B9A.toInt())
                 updateNotif("Max soch raha hai...")
-                val reply = brain.askGeminiWithAudio(wav)
+                val pastContext = memory.buildPromptContext()
+                val decision = brain.thinkWithMemory(wav, pastContext)
 
-                // 5. Cartesia ki awaaz mein jawab bole
+                // 5. Real task execute kare (YouTube, WhatsApp, Flashlight, Search, etc.)
+                val actionResult = withContext(Dispatchers.Main) {
+                    executor.execute(decision.action, decision.target, decision.extra)
+                }
+
+                // 6. Memory mein save kare taaki aage yaad rahe
+                memory.saveTurn(decision.userSaid, actionResult, decision.reply)
+
+                // 7. Cartesia ki saaf Hindi awaaz mein jawab bole
                 updateNotif("Max bol raha hai...")
-                brain.speakText(reply)
+                brain.speakText(decision.reply)
             } finally {
                 withContext(Dispatchers.Main) {
                     hideEdgeGlow()
@@ -581,7 +659,7 @@ class MaxService : Service() {
         if (tv != null && wm != null) {
             try {
                 wm.removeView(tv)
-             } catch (_: Exception) {
+            } catch (_: Exception) {
             }
         }
         bubble = null
