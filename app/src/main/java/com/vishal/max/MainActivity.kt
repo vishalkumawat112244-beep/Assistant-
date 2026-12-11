@@ -1,0 +1,492 @@
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlin.math.abs
+
+// =====================================================================
+//  MAX AI - Step 1 + Step 2
+//  UI + permissions + Foreground Service + floating bubble
+//  Is file mein koi named argument nahi hai.
+//  Package line apni purani file wali hi rehne do (package com.vishal.max)
+// =====================================================================
+
+class MainActivity : ComponentActivity() {
+
+    private val tick = mutableStateOf(0)
+
+    private val micLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        tick.value = tick.value + 1
+    }
+
+    private val notifLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        tick.value = tick.value + 1
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaxApp()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        tick.value = tick.value + 1
+    }
+
+    // ---------------- permission checks ----------------
+
+    private fun hasMic(t: Int): Boolean {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasNotif(t: Int): Boolean {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun hasOverlay(t: Int): Boolean {
+        return Settings.canDrawOverlays(this)
+    }
+
+    private fun hasBattery(t: Int): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    // ---------------- actions ----------------
+
+    private fun askOverlay() {
+        val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))
+        startActivity(i)
+    }
+
+    private fun askBattery() {
+        val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + packageName))
+        startActivity(i)
+    }
+
+    private fun togglePower() {
+        if (MaxService.running.value) {
+            stopService(Intent(this, MaxService::class.java))
+            return
+        }
+        val t = tick.value
+        if (!hasMic(t) || !hasNotif(t) || !hasOverlay(t)) {
+            Toast.makeText(this, "Pehle neeche wali teeno permission do, Boss", Toast.LENGTH_LONG).show()
+            return
+        }
+        ContextCompat.startForegroundService(this, Intent(this, MaxService::class.java))
+    }
+
+    // ---------------- UI ----------------
+
+    @Composable
+    private fun MaxApp() {
+        val refresh = tick.value
+        val tab = remember { mutableStateOf(0) }
+        val on = MaxService.running.value
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(Color(0xFF0B1F4A), Color(0xFF050B1F))))
+                .systemBarsPadding()
+        ) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (tab.value == 0) {
+                    HomeTab(on, hasMic(refresh), hasNotif(refresh), hasOverlay(refresh), hasBattery(refresh))
+                } else if (tab.value == 1) {
+                    PlaceholderTab("History")
+                } else if (tab.value == 2) {
+                    PlaceholderTab("Settings")
+                } else {
+                    PlaceholderTab("Features")
+                }
+            }
+            BottomBar(tab.value) { tab.value = it }
+        }
+    }
+
+    @Composable
+    private fun HomeTab(on: Boolean, mic: Boolean, notif: Boolean, overlay: Boolean, battery: Boolean) {
+        val ring = if (on) Color(0xFF2EE6A6) else Color(0xFF2EC4FF)
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            Arrangement.Top,
+            Alignment.CenterHorizontally
+        ) {
+            Label("Namaste, Boss", Color(0xFFB0C4FF), 14, false)
+            Label("MAX", Color.White, 32, true)
+            Spacer(Modifier.height(28.dp))
+
+            Box(
+                Modifier
+                    .size(170.dp)
+                    .clip(CircleShape)
+                    .background(Brush.radialGradient(listOf(Color(0xFF123A7A), Color(0xFF071533))))
+                    .border(3.dp, ring, CircleShape)
+                    .clickable { togglePower() },
+                Alignment.Center
+            ) {
+                Label("\u23FB", ring, 68, false)
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Label("MAX Voice Assistant", Color.White, 18, true)
+            Label(
+                if (on) "Chalu hai - screen par bubble dekho" else "Band hai - chalane ke liye power dabao",
+                Color(0xFF8FA8E8),
+                13,
+                false
+            )
+            Spacer(Modifier.height(24.dp))
+
+            PermRow("Mic permission", mic) {
+                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            Spacer(Modifier.height(10.dp))
+            PermRow("Notification permission", notif) {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            PermRow("Dusre apps ke upar dikhana (bubble)", overlay) {
+                askOverlay()
+            }
+            Spacer(Modifier.height(10.dp))
+            PermRow("Battery: Unrestricted (zaroori)", battery) {
+                askBattery()
+            }
+        }
+    }
+
+    @Composable
+    private fun PlaceholderTab(name: String) {
+        Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
+            Label(name, Color.White, 24, true)
+            Spacer(Modifier.height(8.dp))
+            Label("Agle step mein banega", Color(0xFF8FA8E8), 14, false)
+        }
+    }
+
+    @Composable
+    private fun PermRow(title: String, ok: Boolean, onClick: () -> Unit) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF12254D))
+                .clickable { onClick() }
+                .padding(14.dp),
+            Arrangement.SpaceBetween,
+            Alignment.CenterVertically
+        ) {
+            Label(title, Color.White, 14, false)
+            Label(
+                if (ok) "\u2714 Mil gayi" else "Dabao",
+                if (ok) Color(0xFF4CAF50) else Color(0xFFFFB74D),
+                13,
+                true
+            )
+        }
+    }
+
+    @Composable
+    private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
+        val names = listOf("Home", "History", "Settings", "Features")
+        val icons = listOf("\uD83C\uDFE0", "\uD83D\uDD58", "\u2699", "\u2728")
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0A1633))
+                .padding(6.dp)
+        ) {
+            for (i in names.indices) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(i) }
+                        .padding(8.dp),
+                    Arrangement.Center,
+                    Alignment.CenterHorizontally
+                ) {
+                    Label(icons[i], Color.White, 18, false)
+                    Label(
+                        names[i],
+                        if (i == selected) Color(0xFF2EC4FF) else Color(0xFF7F90B8),
+                        11,
+                        i == selected
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun Label(text: String, color: Color, size: Int, bold: Boolean) {
+        Text(
+            text,
+            Modifier,
+            color,
+            size.sp,
+            FontStyle.Normal,
+            if (bold) FontWeight.Bold else FontWeight.Normal
+        )
+    }
+}
+
+// =====================================================================
+//  Foreground Service + floating bubble
+// =====================================================================
+
+class MaxService : Service() {
+
+    companion object {
+        val running = mutableStateOf(false)
+        private const val CHANNEL_ID = "max_service"
+        private const val NOTIF_ID = 101
+        private const val ACTION_STOP = "com.vishal.max.STOP"
+    }
+
+    private var windowManager: WindowManager? = null
+    private var bubble: TextView? = null
+    private var listening = false
+
+    override fun onBind(intent: Intent?): IBinder? {
+        return null
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent != null && ACTION_STOP == intent.action) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startAsForeground()
+        showBubble()
+        running.value = true
+        return START_NOT_STICKY
+    }
+
+    private fun startAsForeground() {
+        val n = buildNotification("Max taiyar hai - bubble dabao")
+        if (Build.VERSION.SDK_INT >= 30) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val builder: Notification.Builder
+        if (Build.VERSION.SDK_INT >= 26) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(CHANNEL_ID, "Max Service", NotificationManager.IMPORTANCE_LOW)
+            ch.setSound(null, null)
+            nm.createNotificationChannel(ch)
+            builder = Notification.Builder(this, CHANNEL_ID)
+        } else {
+            builder = Notification.Builder(this)
+        }
+
+        val stopIntent = Intent(this, MaxService::class.java)
+        stopIntent.action = ACTION_STOP
+        val pi = PendingIntent.getService(
+            this,
+            0,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val icon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel)
+        val action = Notification.Action.Builder(icon, "Band karo", pi).build()
+
+        builder.setContentTitle("Max AI")
+        builder.setContentText(text)
+        builder.setSmallIcon(android.R.drawable.ic_btn_speak_now)
+        builder.setOngoing(true)
+        builder.addAction(action)
+        return builder.build()
+    }
+
+    private fun circle(color: Int): GradientDrawable {
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.OVAL
+        g.setColor(color)
+        g.setStroke(4, 0xFF2EC4FF.toInt())
+        return g
+    }
+
+    private fun showBubble() {
+        if (bubble != null) {
+            return
+        }
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        windowManager = wm
+
+        val density = resources.displayMetrics.density
+        val size = (64 * density).toInt()
+
+        @Suppress("DEPRECATION")
+        val type = if (Build.VERSION.SDK_INT >= 26) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val lp = WindowManager.LayoutParams(
+            size,
+            size,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.x = (16 * density).toInt()
+        lp.y = (180 * density).toInt()
+
+        val tv = TextView(this)
+        tv.text = "M"
+        tv.gravity = Gravity.CENTER
+        tv.textSize = 24f
+        tv.setTextColor(0xFFFFFFFF.toInt())
+        tv.isSoundEffectsEnabled = false
+        tv.elevation = 12f * density
+        tv.background = circle(0xFF1565C0.toInt())
+
+        tv.setOnTouchListener(object : View.OnTouchListener {
+            private var startX = 0
+            private var startY = 0
+            private var downX = 0f
+            private var downY = 0f
+            private var moved = false
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                if (event.action == MotionEvent.ACTION_DOWN) {
+                    startX = lp.x
+                    startY = lp.y
+                    downX = event.rawX
+                    downY = event.rawY
+                    moved = false
+                    return true
+                }
+                if (event.action == MotionEvent.ACTION_MOVE) {
+                    val dx = (event.rawX - downX).toInt()
+                    val dy = (event.rawY - downY).toInt()
+                    if (abs(dx) > 10 || abs(dy) > 10) {
+                        moved = true
+                    }
+                    if (moved) {
+                        lp.x = startX + dx
+                        lp.y = startY + dy
+                        wm.updateViewLayout(v, lp)
+                    }
+                    return true
+                }
+                if (event.action == MotionEvent.ACTION_UP) {
+                    if (!moved) {
+                        toggleListening()
+                    }
+                    return true
+                }
+                return false
+            }
+        })
+
+        wm.addView(tv, lp)
+        bubble = tv
+    }
+
+    private fun toggleListening() {
+        listening = !listening
+        val tv = bubble
+        if (tv != null) {
+            tv.background = circle(if (listening) 0xFF2E7D32.toInt() else 0xFF1565C0.toInt())
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(
+            NOTIF_ID,
+            buildNotification(if (listening) "Max sun raha hai..." else "Max taiyar hai - bubble dabao")
+        )
+        // STEP 3: yahin se AudioRecord mic stream + Gemini Live shuru / band hoga
+    }
+
+    override fun onDestroy() {
+        val tv = bubble
+        val wm = windowManager
+        if (tv != null && wm != null) {
+            try {
+                wm.removeView(tv)
+            } catch (e: Exception) {
+            }
+        }
+        bubble = null
+        running.value = false
+        super.onDestroy()
+    }
+}
