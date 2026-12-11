@@ -33,8 +33,8 @@ class MaxBrain(private val context: Context) {
         .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    // Cartesia Sonic-3 Hindi/Multilingual natural voice
-    private val voiceId = "694f9389-aac1-45b6-b726-9d9369183238"
+    // Cartesia Native Indian Hindi Voice (Saaf Indian accent ke liye)
+    private val voiceId = "28ca2041-5dda-42df-812c-f2aaea91810f"
     private var currentTrack: AudioTrack? = null
 
     fun stopSpeaking() {
@@ -48,16 +48,15 @@ class MaxBrain(private val context: Context) {
     }
 
     /**
-     * "Batao Boss, kya karna hai?" ko pehli baar generate karke phone mein cache kar leta hai,
-     * taaki agli baar bina kisi delay ke turant baj sake.
+     * "बताओ बॉस, क्या करना है?" ko native Hindi voice mein generate karke cache karta hai.
      */
     suspend fun speakGreeting() = withContext(Dispatchers.IO) {
-        val cacheFile = File(context.cacheDir, "max_greeting_v1.pcm")
+        val cacheFile = File(context.cacheDir, "max_greeting_hi_v2.pcm")
         if (cacheFile.exists() && cacheFile.length() > 1000) {
             playPcm(cacheFile.readBytes())
             return@withContext
         }
-        val pcm = fetchCartesiaPcm("Batao Boss, kya karna hai?")
+        val pcm = fetchCartesiaPcm("बताओ बॉस, क्या करना है?")
         if (pcm != null && pcm.size > 1000) {
             cacheFile.writeBytes(pcm)
             playPcm(pcm)
@@ -75,10 +74,6 @@ class MaxBrain(private val context: Context) {
         playPcm(pcm)
     }
 
-    /**
-     * Bina kisi tip-tip beep ke AudioRecord se command record karta hai.
-     * Bolna band karne ke ~1.3 second baad automatic ruk jaata hai.
-     */
     @SuppressLint("MissingPermission")
     suspend fun recordCommandWav(): ByteArray? = withContext(Dispatchers.IO) {
         val sampleRate = 16000
@@ -162,7 +157,7 @@ class MaxBrain(private val context: Context) {
     suspend fun askGeminiWithAudio(wavBytes: ByteArray): String = withContext(Dispatchers.IO) {
         val apiKey = BuildConfig.GEMINI_API_KEY
         if (apiKey.isBlank()) {
-            return@withContext "Boss, Gemini API key set nahi hai."
+            return@withContext "बॉस, जेमिनी एपीआई की सेट नहीं है।"
         }
 
         val b64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
@@ -175,7 +170,7 @@ class MaxBrain(private val context: Context) {
         val textPart = JSONObject().apply {
             put(
                 "text",
-                "User ne yeh voice command di hai. Iska seedha, chhota (1 se 2 line) aur natural Hindi ya Hinglish mein jawab do. User ko Boss bula sakte ho. Markdown symbols (*, #) mat lagao."
+                "User ne yeh voice command di hai. Iska seedha, chhota (1 se 2 line) aur natural Hindi (Devanagari script mein) jawab do. User ko बॉस bula sakte ho. English shabdon ko bhi Hindi Devanagari mein likho taaki voice engine saaf bole. Markdown symbols (*, #) mat lagao."
             )
         }
 
@@ -189,7 +184,7 @@ class MaxBrain(private val context: Context) {
         val sysPart = JSONObject().apply {
             put(
                 "text",
-                "Tum Max ho, ek smart aur friendly Indian AI voice assistant. Jawab hamesha bolne layak, chhota aur clear rakho."
+                "तुम मैक्स हो, एक स्मार्ट और फ्रेंडली इंडियन एआई वॉइस असिस्टेंट। जवाब हमेशा देवनागरी हिंदी में, छोटा और बोलने लायक दो।"
             )
         }
         val sysInst = JSONObject().apply { put("parts", JSONArray().put(sysPart)) }
@@ -209,7 +204,7 @@ class MaxBrain(private val context: Context) {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext "Maaf karna Boss, Gemini se jawab nahi mil paya."
+                    return@withContext "माफ करना बॉस, अभी जवाब नहीं मिल पाया।"
                 }
                 val root = JSONObject(raw)
                 val reply = root.optJSONArray("candidates")
@@ -220,10 +215,10 @@ class MaxBrain(private val context: Context) {
                     ?.optString("text", "")
                     .orEmpty()
                     .trim()
-                return@withContext if (reply.isNotEmpty()) reply else "Boss, main samajh nahi paya, phir se boliye."
+                return@withContext if (reply.isNotEmpty()) reply else "बॉस, मैं समझ नहीं पाया, फिर से बोलिए।"
             }
         } catch (_: Exception) {
-            return@withContext "Internet connection check karo Boss."
+            return@withContext "इंटरनेट कनेक्शन चेक करो बॉस।"
         }
     }
 
