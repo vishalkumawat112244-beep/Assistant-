@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -28,6 +29,9 @@ class WakeWordEngine(
     @Volatile
     private var paused = false
 
+    @Volatile
+    private var ignoreUntilMs = 0L
+
     fun start() {
         if (listenJob?.isActive == true) return
         listenJob = scope.launch {
@@ -41,6 +45,8 @@ class WakeWordEngine(
     }
 
     fun resume() {
+        // Speaker ki bachi hui awaaz (echo) ko ignore karne ke liye 700ms buffer
+        ignoreUntilMs = System.currentTimeMillis() + 700L
         paused = false
     }
 
@@ -97,8 +103,8 @@ class WakeWordEngine(
         )
         if (minBuf <= 0) return
 
-        // Sirf "hey siri" / "siri" par dhyan dene se speed aur accuracy bahut badh jaati hai
-        val grammar = "[\"hey siri\", \"siri\", \"[unk]\"]"
+        // Sirf exact "hey siri" wake-word (akele "siri" par trigger nahi hoga)
+        val grammar = "[\"hey siri\", \"[unk]\"]"
         val recognizer = try {
             Recognizer(voskModel, sampleRate.toFloat(), grammar)
         } catch (_: Exception) {
@@ -131,7 +137,7 @@ class WakeWordEngine(
                     } catch (_: Exception) {
                     }
                     while (scope.isActive && paused) {
-                        kotlinx.coroutines.delay(120L)
+                        delay(120L)
                     }
                     if (!scope.isActive) break
                     recognizer.reset()
@@ -144,13 +150,17 @@ class WakeWordEngine(
 
                 val read = recorder.read(buf, 0, buf.size)
                 if (read > 0) {
+                    val now = System.currentTimeMillis()
+                    if (now < ignoreUntilMs) {
+                        continue
+                    }
+
                     val isFinal = recognizer.acceptWaveForm(buf, read)
                     val jsonStr = if (isFinal) recognizer.result else recognizer.partialResult
                     val text = extractText(jsonStr, isFinal)
 
-                    if (matchesWakeWord(text)) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastTriggerMs > 2500L) {
+                    if (matchesHeySiri(text)) {
+                        if (now - lastTriggerMs > 3000L) {
                             lastTriggerMs = now
                             paused = true
                             recognizer.reset()
@@ -179,9 +189,9 @@ class WakeWordEngine(
         }
     }
 
-    private fun matchesWakeWord(raw: String): Boolean {
+    private fun matchesHeySiri(raw: String): Boolean {
         val clean = raw.lowercase().trim()
         if (clean.isEmpty() || clean == "[unk]") return false
-        return clean.contains("hey siri") || clean == "siri"
+        return clean.contains("hey siri")
     }
 }
