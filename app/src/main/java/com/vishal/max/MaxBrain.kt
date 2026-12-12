@@ -84,10 +84,6 @@ class MaxBrain(private val context: Context) {
         playPcm(pcm)
     }
 
-    /**
-     * 100% Silent recording (bina kisi Google beep ke).
-     * Kam se kam 3.5 second record karega aur bolna band karte hi Gemini ko bhej dega.
-     */
     @SuppressLint("MissingPermission")
     suspend fun recordCommandWavSilent(): ByteArray? = withContext(Dispatchers.IO) {
         delay(200L)
@@ -128,9 +124,9 @@ class MaxBrain(private val context: Context) {
         var speechDetected = false
         var silenceMs = 0L
         var totalMs = 0L
-        val minRecordMs = 3500L
+        val minRecordMs = 3200L
         val maxTotalMs = 9500L
-        val stopAfterSilenceMs = 1200L
+        val stopAfterSilenceMs = 1100L
 
         try {
             activeRec.startRecording()
@@ -157,11 +153,9 @@ class MaxBrain(private val context: Context) {
                         silenceMs += chunkMs
                     }
 
-                    // Kam se kam 3.5s hone ke baad agar user chup ho jaye toh turant bhej do
                     if (totalMs >= minRecordMs && speechDetected && silenceMs >= stopAfterSilenceMs) {
                         break
                     }
-                    // Agar 4.5s tak bilkul shanti rahe toh bhi loop khatam karo
                     if (totalMs >= 4500L && !speechDetected) {
                         break
                     }
@@ -184,9 +178,15 @@ class MaxBrain(private val context: Context) {
     }
 
     suspend fun thinkWithAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
+        val apiKey = BuildConfig.GEMINI_API_KEY.trim()
         if (apiKey.isBlank()) {
-            return@withContext BrainDecision("", "chat", "", "", "बॉस, जेमिनी एपीआई की सेट नहीं है।")
+            return@withContext BrainDecision(
+                userSaid = "API Key Missing",
+                action = "chat",
+                target = "",
+                extra = "",
+                reply = "बॉस, गिटहब सीक्रेट्स में जेमिनी एपीआई की खाली है।"
+            )
         }
 
         val b64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
@@ -201,12 +201,10 @@ class MaxBrain(private val context: Context) {
 $memoryContext
 
 Is audio mein user (Boss) ne jo kaha hai use dhyan se suno aur SIRF ek valid JSON object return karo (bina ```json markdown ke).
-Agar audio mein sirf shanti/noise ho aur koi shabd na ho, toh "user_said": "" aur "action": "silent" return karo.
-
 JSON format:
 {
   "user_said": "user ne jo bola uska saaf text",
-  "action": "open_app | youtube_search | google_search | call | whatsapp | torch | settings | chat | silent",
+  "action": "open_app | youtube_search | google_search | call | whatsapp | torch | settings | chat",
   "target": "app ka naam (jaise youtube, whatsapp, instagram, camera), ya search query, ya phone number, ya on/off",
   "extra": "agar whatsapp message ho toh yahan likho, warna khali chhodo",
   "reply": "Devanagari Hindi mein chhota (1-2 line) aur natural jawab, user ko बॉस bulao. English shabdon ko bhi Hindi Devanagari mein likho."
@@ -215,8 +213,7 @@ JSON format:
 Examples:
 - "Open WhatsApp" / "WhatsApp kholo" -> {"user_said":"Open WhatsApp","action":"open_app","target":"whatsapp","extra":"","reply":"ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।"}
 - "Open YouTube" / "YouTube kholo" -> {"user_said":"Open YouTube","action":"open_app","target":"youtube","extra":"","reply":"ठीक है बॉस, यूट्यूब खोल रहा हूँ।"}
-- "YouTube par Arijit Singh ke gaane chalao" -> {"user_said":"YouTube par Arijit Singh ke gaane chalao","action":"youtube_search","target":"Arijit Singh songs","extra":"","reply":"ठीक है बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ।"}
-- "Aaj ka mausam kaisa hai" -> {"user_said":"Aaj ka mausam kaisa hai","action":"google_search","target":"aaj ka mausam","extra":"","reply":"ठीक है बॉस, आज का मौसम दिखा रहा हूँ।"}
+- "Tum kya kar sakti ho" -> {"user_said":"Tum kya kar sakti ho","action":"chat","target":"","extra":"","reply":"बॉस, मैं आपके लिए ऐप्स खोल सकती हूँ, यूट्यूब पर गाने चला सकती हूँ, सर्च कर सकती हूँ और आपके हर सवाल का जवाब दे सकती हूँ।"}
         """.trimIndent()
 
         val textPart = JSONObject().apply { put("text", instruction) }
@@ -250,7 +247,19 @@ Examples:
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext BrainDecision("", "chat", "", "", "माफ करना बॉस, अभी जवाब नहीं मिल पाया।")
+                    val code = resp.code
+                    val errMsg = try {
+                        JSONObject(raw).optJSONObject("error")?.optString("message", "").orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    return@withContext BrainDecision(
+                        userSaid = "Gemini Error $code",
+                        action = "chat",
+                        target = "",
+                        extra = errMsg,
+                        reply = "बॉस, जेमिनी एपीआई से एरर कोड $code आया है, कृपया एपीआई की चेक करें।"
+                    )
                 }
                 val root = JSONObject(raw)
                 val rawText = root.optJSONArray("candidates")
@@ -264,8 +273,14 @@ Examples:
 
                 return@withContext parseDecision(rawText)
             }
-        } catch (_: Exception) {
-            return@withContext BrainDecision("", "chat", "", "", "इंटरनेट कनेक्शन चेक करो बॉस।")
+        } catch (e: Exception) {
+            return@withContext BrainDecision(
+                userSaid = "Network Error",
+                action = "chat",
+                target = "",
+                extra = e.message.orEmpty(),
+                reply = "बॉस, इंटरनेट कनेक्शन या सर्वर में दिक्कत आ रही है।"
+            )
         }
     }
 
@@ -281,7 +296,7 @@ Examples:
             val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
             val obj = JSONObject(jsonStr)
             BrainDecision(
-                userSaid = obj.optString("user_said", ""),
+                userSaid = obj.optString("user_said", "Voice command").ifBlank { "Voice command" },
                 action = obj.optString("action", "chat"),
                 target = obj.optString("target", ""),
                 extra = obj.optString("extra", ""),
@@ -293,7 +308,7 @@ Examples:
     }
 
     private fun fetchCartesiaPcm(text: String): ByteArray? {
-        val apiKey = BuildConfig.CARTESIA_API_KEY
+        val apiKey = BuildConfig.CARTESIA_API_KEY.trim()
         if (apiKey.isBlank()) return null
 
         for (id in voiceIds) {
@@ -352,7 +367,7 @@ Examples:
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .setContentType(AudioContentType.SPEECH)
             .build()
 
         val format = AudioFormat.Builder()
