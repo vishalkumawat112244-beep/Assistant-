@@ -107,7 +107,6 @@ class MaxBrain(private val context: Context) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
-        // Fast local shortcut for simple direct app commands
         val fast = tryFastLocalCommand(transcript)
         if (fast != null) {
             return@withContext fast
@@ -183,7 +182,6 @@ class MaxBrain(private val context: Context) {
         } catch (_: Exception) {
         }
 
-        // Preferred models first, then any discovered live models
         val preferred = listOf(
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
@@ -421,7 +419,7 @@ Examples:
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioFormat.CONTENT_TYPE_SPEECH)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         val format = AudioFormat.Builder()
