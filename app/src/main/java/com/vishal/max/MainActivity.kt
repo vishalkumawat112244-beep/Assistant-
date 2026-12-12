@@ -155,9 +155,9 @@ class MainActivity : ComponentActivity() {
                 } else if (tab.value == 1) {
                     HistoryTab(refresh)
                 } else if (tab.value == 2) {
-                    PlaceholderTab("Settings")
+                    SettingsTab()
                 } else {
-                    PlaceholderTab("Features")
+                    FeaturesTab()
                 }
             }
             BottomBar(tab.value) { tab.value = it }
@@ -233,23 +233,9 @@ class MainActivity : ComponentActivity() {
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                Arrangement.SpaceBetween,
-                Alignment.CenterVertically
-            ) {
-                Label("Max Memory & History", Color.White, 20, true)
-                if (items.isNotEmpty()) {
-                    Label(
-                        "Clear",
-                        Color(0xFFFF8A80),
-                        13,
-                        true
-                    )
-                }
-            }
+            Label("Max Memory & History", Color.White, 20, true)
             if (items.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -291,11 +277,76 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun PlaceholderTab(name: String) {
-        Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-            Label(name, Color.White, 24, true)
-            Spacer(Modifier.height(8.dp))
-            Label("Agle step mein banega", Color(0xFF8FA8E8), 14, false)
+    private fun SettingsTab() {
+        val geminiOk = BuildConfig.GEMINI_API_KEY.trim().isNotEmpty()
+        val cartesiaOk = BuildConfig.CARTESIA_API_KEY.trim().isNotEmpty()
+        val lastStatus = MaxService.lastDebugStatus.value
+
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp)
+        ) {
+            Label("Max Diagnostic & Settings", Color.White, 20, true)
+            Spacer(Modifier.height(16.dp))
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF12254D))
+                    .padding(14.dp)
+            ) {
+                Label(
+                    "Gemini API Key: ${if (geminiOk) "Connected (${BuildConfig.GEMINI_API_KEY.take(6)}...)" else "MISSING!"}",
+                    if (geminiOk) Color(0xFF2EE6A6) else Color(0xFFFF8A80),
+                    14,
+                    true
+                )
+                Spacer(Modifier.height(6.dp))
+                Label(
+                    "Cartesia Voice Key: ${if (cartesiaOk) "Connected" else "MISSING!"}",
+                    if (cartesiaOk) Color(0xFF2EE6A6) else Color(0xFFFF8A80),
+                    14,
+                    true
+                )
+                Spacer(Modifier.height(10.dp))
+                Label("Last Activity: $lastStatus", Color(0xFFB0C4FF), 13, false)
+            }
+        }
+    }
+
+    @Composable
+    private fun FeaturesTab() {
+        val commands = listOf(
+            "\"Hey Siri\" -> Max ko jagane ke liye",
+            "\"Open YouTube\" -> YouTube kholne ke liye",
+            "\"Open WhatsApp\" -> WhatsApp kholne ke liye",
+            "\"Open Instagram / Camera\" -> App kholne ke liye",
+            "\"Flashlight on / off\" -> Torch chalane ke liye",
+            "\"Aaj ka mausam / koi bhi sawal\" -> Gemini AI se jawab"
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp)
+        ) {
+            Label("Max Voice Commands", Color.White, 20, true)
+            Spacer(Modifier.height(16.dp))
+            for (cmd in commands) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF12254D))
+                        .padding(14.dp)
+                ) {
+                    Label(cmd, Color.White, 14, false)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
         }
     }
 
@@ -368,13 +419,14 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + "Hey Siri" + 100% Silent Mic + Memory + Tasks
+//  Foreground Service + Single-Mic Vosk + Offline/Gemini Brain + Tasks
 // =====================================================================
 
 class MaxService : Service() {
 
     companion object {
         val running = mutableStateOf(false)
+        val lastDebugStatus = mutableStateOf("Abhi tak koi command nahi aayi")
         private const val CHANNEL_ID = "max_service"
         private const val NOTIF_ID = 101
         private const val ACTION_STOP = "com.vishal.max.STOP"
@@ -384,8 +436,10 @@ class MaxService : Service() {
         try {
             hideEdgeGlow()
             bubble?.background = circle(0xFF1565C0.toInt())
-            updateNotif("Error: ${throwable.message ?: "unknown"}")
-            wakeEngine.resume()
+            val msg = "Error: ${throwable.message ?: "unknown"}"
+            lastDebugStatus.value = msg
+            updateNotif(msg)
+            wakeEngine.resumeWakeWord()
         } catch (_: Exception) {
         }
     }
@@ -612,11 +666,11 @@ class MaxService : Service() {
             hideEdgeGlow()
             bubble?.background = circle(0xFF1565C0.toInt())
             updateNotif("'Hey Siri' bolo ya bubble dabao")
-            wakeEngine.resume()
+            wakeEngine.resumeWakeWord()
             return
         }
 
-        wakeEngine.pause()
+        wakeEngine.muteWhileSpeaking()
 
         activeJob = scope.launch {
             try {
@@ -628,27 +682,25 @@ class MaxService : Service() {
                 // 2. Greeting bole
                 brain.speakGreeting()
 
-                // 3. 100% Silent recording (bina kisi Google beep ke)
+                // 3. Usi chalte hue Vosk mic se command sune (bina mic restart kiye, bina beep ke)
                 updateNotif("Max sun raha hai... boliye Boss")
-                val wav = brain.recordCommandWavSilent()
+                val spoken = wakeEngine.listenCommand(7500L)
 
-                if (wav == null) {
-                    updateNotif("Mic busy hai Boss")
-                    brain.speakText("बॉस, माइक व्यस्त है, कृपया स्क्रीन रिकॉर्डिंग बंद करके बोलें।")
+                if (spoken.isBlank()) {
+                    lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
+                    updateNotif("Kuchh sunai nahi diya Boss")
                     return@launch
                 }
 
-                // 4. Bubble Purple + Gemini direct audio + memory se decision le
+                // 4. Bubble Purple + Offline shortcut ya Gemini se decision le
                 bubble?.background = circle(0xFF6A1B9A.toInt())
-                updateNotif("Max soch raha hai...")
+                lastDebugStatus.value = "Suna: $spoken"
+                updateNotif("Suna: $spoken")
+
                 val pastContext = memory.buildPromptContext()
-                val decision = brain.thinkWithAudio(wav, pastContext)
+                val decision = brain.decideFromText(spoken, pastContext)
 
-                if (decision.reply.isBlank()) {
-                    return@launch
-                }
-
-                // 5. Real task execute kare (WhatsApp, YouTube, Flashlight, Search, etc.)
+                // 5. Real task execute kare (YouTube, WhatsApp, Flashlight, Search, etc.)
                 val actionResult = withContext(Dispatchers.Main) {
                     try {
                         executor.execute(decision.action, decision.target, decision.extra)
@@ -663,17 +715,21 @@ class MaxService : Service() {
                 } catch (_: Exception) {
                 }
 
-                // 7. Cartesia ki saaf Hindi awaaz mein jawab bole
+                lastDebugStatus.value = "Suna: $spoken | Action: $actionResult"
                 updateNotif("Max: ${decision.reply}")
+
+                // 7. Cartesia ki saaf Hindi awaaz mein jawab bole
                 brain.speakText(decision.reply)
             } catch (e: Exception) {
-                updateNotif("Error: ${e.message ?: "unknown"}")
+                val err = "Error: ${e.message ?: "unknown"}"
+                lastDebugStatus.value = err
+                updateNotif(err)
             } finally {
                 withContext(Dispatchers.Main) {
                     hideEdgeGlow()
                     bubble?.background = circle(0xFF1565C0.toInt())
                     updateNotif("'Hey Siri' bolo ya bubble dabao")
-                    wakeEngine.resume()
+                    wakeEngine.resumeWakeWord()
                 }
             }
         }
