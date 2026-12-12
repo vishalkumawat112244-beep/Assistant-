@@ -125,7 +125,10 @@ class MaxBrain(private val context: Context) {
         val whisperUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
-            .addPathSegments("openai/v1/audio/transcriptions")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("audio")
+            .addPathSegment("transcriptions")
             .build()
 
         val req = Request.Builder()
@@ -148,6 +151,10 @@ class MaxBrain(private val context: Context) {
     }
 
     private fun askGroqLlama(apiKey: String, spokenText: String, memoryContext: String): BrainDecision {
+        val models = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+        var lastCode = 0
+        var lastErr = ""
+
         val systemPrompt = """
 $memoryContext
 
@@ -169,60 +176,68 @@ Examples:
 - "Hello kya kar rahe ho" -> {"user_said":"$spokenText","action":"chat","target":"","extra":"","reply":"नमस्ते बॉस, मैं आपकी मदद के लिए बिल्कुल तैयार हूँ। बताइए क्या करना है?"}
         """.trimIndent()
 
-        val messages = JSONArray().apply {
-            put(JSONObject().apply {
-                put("role", "system")
-                put("content", systemPrompt)
-            })
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", spokenText)
-            })
-        }
-
-        val payload = JSONObject().apply {
-            put("model", "llama-3.3-70b-versatile")
-            put("messages", messages)
-            put("temperature", 0.3)
-        }
-
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
-            .addPathSegments("openai/v1/chat/completions")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("chat")
+            .addPathSegment("completions")
             .build()
 
-        val req = Request.Builder()
-            .url(chatUrl)
-            .addHeader("Authorization", "Bearer $apiKey")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        return try {
-            client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return BrainDecision(
-                        userSaid = spokenText,
-                        action = "chat",
-                        target = "",
-                        extra = "Groq HTTP ${resp.code}",
-                        reply = "बॉस, ग्रोक एपीआई से एरर कोड ${resp.code} आया है।"
-                    )
-                }
-                val root = JSONObject(raw)
-                val content = root.optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content", "")
-                    .orEmpty()
-                    .trim()
-
-                parseDecision(spokenText, content)
+        for (modelName in models) {
+            val messages = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", spokenText)
+                })
             }
-        } catch (e: Exception) {
-            BrainDecision(spokenText, "chat", "", e.message.orEmpty(), "बॉस, इंटरनेट कनेक्शन चेक करें।")
+
+            val payload = JSONObject().apply {
+                put("model", modelName)
+                put("messages", messages)
+                put("temperature", 0.3)
+            }
+
+            val req = Request.Builder()
+                .url(chatUrl)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        lastCode = resp.code
+                        lastErr = raw.take(120)
+                    } else {
+                        val root = JSONObject(raw)
+                        val content = root.optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content", "")
+                            .orEmpty()
+                            .trim()
+                        return parseDecision(spokenText, content)
+                    }
+                }
+            } catch (e: Exception) {
+                return BrainDecision(spokenText, "chat", "", e.message.orEmpty(), "बॉस, इंटरनेट कनेक्शन चेक करें।")
+            }
         }
+
+        return BrainDecision(
+            userSaid = spokenText,
+            action = "chat",
+            target = "",
+            extra = "HTTP $lastCode:$lastErr",
+            reply = "बॉस, ग्रोक एपीआई से एरर कोड $lastCode आया है।"
+        )
     }
 
     private fun parseDecision(spokenText: String, rawText: String): BrainDecision {
@@ -282,7 +297,8 @@ Examples:
         val ttsUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.cartesia.ai")
-            .addPathSegments("tts/bytes")
+            .addPathSegment("tts")
+            .addPathSegment("bytes")
             .build()
 
         val req = Request.Builder()
