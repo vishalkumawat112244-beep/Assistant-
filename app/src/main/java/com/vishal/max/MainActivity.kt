@@ -567,7 +567,7 @@ class MaxService : Service() {
                 if (event.action == MotionEvent.ACTION_MOVE) {
                     val dx = (event.rawX - downX).toInt()
                     val dy = (event.rawY - downY).toInt()
-                    if (abs(dx) > 10 || abs(dy) > 10) {
+                    if (abs(dx) > 30 || abs(dy) > 30) {
                         moved = true
                     }
                     if (moved) {
