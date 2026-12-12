@@ -367,7 +367,7 @@ Examples:
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioContentType.SPEECH)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         val format = AudioFormat.Builder()
