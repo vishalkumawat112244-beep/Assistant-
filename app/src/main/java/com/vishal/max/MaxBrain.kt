@@ -17,6 +17,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 data class BrainDecision(
     val userSaid: String,
@@ -29,18 +30,29 @@ data class BrainDecision(
 class MaxBrain(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    // Boss ki nayi selected Cartesia Voice ID sabse pehle
     private val voiceIds = listOf(
+        "4459a9a5-69d6-4680-b970-e13dc51845b6",
         "95d51f79-c397-46f9-b49a-23763d3eaa2d",
-        "3b554273-4299-48b9-9aaf-eefd438e3941",
-        "694f9389-aac1-45b6-b726-9d9369183238"
+        "3b554273-4299-48b9-9aaf-eefd438e3941"
+    )
+
+    private val chulbuleGreetings = listOf(
+        "हाँ जी बॉस, हुक्म कीजिए, आज क्या धमाल करना है?",
+        "बोलिए बॉस, आपकी खिदमत में मैक्स हाज़िर है!",
+        "ओके बॉस, बताइए किस काम को चुटकियों में निपटाना है?",
+        "जी बॉस, कान और दिमाग दोनों खुले हैं, बताइए क्या करना है?",
+        "आ गया मैं बॉस! बताइए किसको कॉल लगाना है या क्या खोलना है?",
+        "यस बॉस! बताइए आज कौन सा नया काम करना है?"
     )
 
     private var currentTrack: AudioTrack? = null
+    private var lastGreetingIndex = -1
 
     private fun getGroqKey(): String {
         val raw = BuildConfig.GROQ_API_KEY.trim()
@@ -58,12 +70,22 @@ class MaxBrain(private val context: Context) {
     }
 
     suspend fun speakGreeting() = withContext(Dispatchers.IO) {
-        val cacheFile = File(context.cacheDir, "max_greeting_hi_v3.pcm")
+        // Purani ladki wali voice cache delete karo
+        val oldCache = File(context.cacheDir, "max_greeting_hi_v3.pcm")
+        if (oldCache.exists()) oldCache.delete()
+
+        var idx = Random.nextInt(chulbuleGreetings.size)
+        if (idx == lastGreetingIndex) {
+            idx = (idx + 1) % chulbuleGreetings.size
+        }
+        lastGreetingIndex = idx
+
+        val cacheFile = File(context.cacheDir, "max_greet_v4_$idx.pcm")
         if (cacheFile.exists() && cacheFile.length() > 1000) {
             playPcm(cacheFile.readBytes())
             return@withContext
         }
-        val pcm = fetchCartesiaPcm("बताओ बॉस, क्या करना है?")
+        val pcm = fetchCartesiaPcm(chulbuleGreetings[idx])
         if (pcm != null && pcm.size > 1000) {
             cacheFile.writeBytes(pcm)
             playPcm(pcm)
@@ -118,27 +140,32 @@ class MaxBrain(private val context: Context) {
     private fun tryFastLocalCommand(spokenText: String): BrainDecision? {
         val lower = spokenText.lowercase().trim()
         val hasOpenWord = lower.contains("open") || lower.contains("kholo") || lower.contains("khol") || lower.contains("chalu")
+
+        if (lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen par kya") || lower.contains("screen dekho")) {
+            return BrainDecision(spokenText, "read_screen", "", "", "ठीक है बॉस, स्क्रीन पढ़कर बताता हूँ।")
+        }
+
         if (!hasOpenWord && !lower.contains("flashlight") && !lower.contains("torch")) {
             return null
         }
-        if (lower.contains("youtube") && !lower.contains("search") && !lower.contains("par") && !lower.contains("pe") && !lower.contains("song") && !lower.contains("gaana")) {
-            return BrainDecision(spokenText, "open_app", "youtube", "", "ठीक है बॉस, यूट्यूब खोल रहा हूँ।")
+        if (lower.contains("youtube") && !lower.contains("search") && !lower.contains("par") && !lower.contains("pe") && !lower.contains("song") && !lower.contains("gaana") && !lower.contains("play")) {
+            return BrainDecision(spokenText, "open_app", "youtube", "", "लो बॉस, झटपट यूट्यूब खोल दिया!")
         }
-        if (lower.contains("whatsapp") && !lower.contains("message") && !lower.contains("bhejo")) {
-            return BrainDecision(spokenText, "open_app", "whatsapp", "", "ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।")
+        if (lower.contains("whatsapp") && !lower.contains("message") && !lower.contains("bhejo") && !lower.contains("send") && !lower.contains("ko")) {
+            return BrainDecision(spokenText, "open_app", "whatsapp", "", "लो बॉस, व्हाट्सएप हाज़िर है!")
         }
         if (lower.contains("instagram")) {
-            return BrainDecision(spokenText, "open_app", "instagram", "", "ठीक है बॉस, इंस्टाग्राम खोल रहा हूँ।")
+            return BrainDecision(spokenText, "open_app", "instagram", "", "लो बॉस, इंस्टाग्राम खोल दिया!")
         }
         if (lower.contains("camera")) {
-            return BrainDecision(spokenText, "open_app", "camera", "", "ठीक है बॉस, कैमरा खोल रहा हूँ।")
+            return BrainDecision(spokenText, "open_app", "camera", "", "लो बॉस, कैमरा तैयार है, स्माइल प्लीज़!")
         }
         if (lower.contains("flashlight") || lower.contains("torch")) {
             val off = lower.contains("off") || lower.contains("band")
             return if (off) {
-                BrainDecision(spokenText, "torch", "off", "", "ठीक है बॉस, फ्लैशलाइट बंद कर दी है।")
+                BrainDecision(spokenText, "torch", "off", "", "लो बॉस, फ्लैशलाइट बंद कर दी!")
             } else {
-                BrainDecision(spokenText, "torch", "on", "", "ठीक है बॉस, फ्लैशलाइट चालू कर दी है।")
+                BrainDecision(spokenText, "torch", "on", "", "लो बॉस, फ्लैशलाइट जला दी!")
             }
         }
         return null
@@ -209,7 +236,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("model", "whisper-large-v3-turbo")
             .addFormDataPart(
                 "prompt",
-                "Indian user speaking Hindi and English mixed (Hinglish). Examples: Open YouTube, Open WhatsApp, Hello kya kar rahe ho, Aaj ka mausam kaisa hai, Flashlight on karo."
+                "Indian user speaking Hindi and English mixed (Hinglish). Examples: Open YouTube, YouTube par Arijit Singh ke song play karo, Mummy ko call lagao, WhatsApp par Vishal Kumawat ko Hi bhejo, Screen par kya likha hai padh kar batao."
             )
             .build()
 
@@ -249,20 +276,22 @@ class MaxBrain(private val context: Context) {
         val systemPrompt = """
 $memoryContext
 
-Tum Max ho, ek smart Indian AI phone assistant jo Hindi aur English (Hinglish) dono samajhta hai.
+Tum Max ho, ek smart, energetic aur chulbula Indian AI phone assistant jo Hindi aur English (Hinglish) dono samajhta hai.
 User ne jo kaha hai use samjho aur SIRF ek valid JSON object return karo (bina ```json markdown ke):
 {
   "user_said": "$spokenText",
-  "action": "open_app | youtube_search | google_search | call | whatsapp | torch | settings | chat",
-  "target": "app ka naam (jaise youtube, whatsapp, instagram, camera, settings), ya search query, ya phone number, ya on/off",
-  "extra": "agar whatsapp message ho toh yahan likho, warna khali chhodo",
-  "reply": "Devanagari Hindi mein chhota (1-2 line) aur natural jawab, user ko बॉस bulao. English shabdon ko bhi Hindi Devanagari mein likho."
+  "action": "open_app | youtube_play | google_search | call | whatsapp | torch | read_screen | settings | chat",
+  "target": "app ka naam, ya YouTube song/video query, ya contact ka naam/number, ya on/off",
+  "extra": "agar whatsapp message ho toh yahan exact message likho (jaise Hi), warna khali chhodo",
+  "reply": "Devanagari Hindi mein chhota (1-2 line), friendly aur chulbula jawab, user ko बॉस bulao. English shabdon ko bhi Hindi Devanagari mein likho."
 }
 
 Examples:
-- "Open YouTube" / "YouTube kholo" -> {"user_said":"$spokenText","action":"open_app","target":"youtube","extra":"","reply":"ठीक है बॉस, यूट्यूब खोल रहा हूँ।"}
-- "YouTube par Arijit Singh ke gaane chalao" -> {"user_said":"$spokenText","action":"youtube_search","target":"Arijit Singh songs","extra":"","reply":"ठीक है बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ।"}
-- "Hello kya kar rahe ho" -> {"user_said":"$spokenText","action":"chat","target":"","extra":"","reply":"नमस्ते बॉस, मैं आपकी मदद के लिए बिल्कुल तैयार हूँ। बताइए क्या करना है?"}
+- "YouTube par Arijit Singh ke song play karo" -> {"user_said":"$spokenText","action":"youtube_play","target":"Arijit Singh songs","extra":"","reply":"लो बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ!"}
+- "Mummy ko call lagao" -> {"user_said":"$spokenText","action":"call","target":"Mummy","extra":"","reply":"जी बॉस, मम्मी को कॉल लगा रहा हूँ!"}
+- "WhatsApp par Vishal Kumawat ko Hi bhejo" -> {"user_said":"$spokenText","action":"whatsapp","target":"Vishal Kumawat","extra":"Hi","reply":"ठीक है बॉस, विशाल कुमावत को व्हाट्सएप पर हाय भेज रहा हूँ!"}
+- "Screen par kya likha hai padh kar batao" -> {"user_said":"$spokenText","action":"read_screen","target":"","extra":"","reply":"अभी स्क्रीन पढ़कर बताता हूँ बॉस!"}
+- "Hello kya kar rahe ho" -> {"user_said":"$spokenText","action":"chat","target":"","extra":"","reply":"नमस्ते बॉस! मैं तो बस आपके अगले हुक्म का इंतज़ार कर रहा था, बताइए क्या धमाल करें?"}
         """.trimIndent()
 
         val chatUrl = HttpUrl.Builder()
@@ -289,7 +318,7 @@ Examples:
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
-                put("temperature", 0.3)
+                put("temperature", 0.45)
             }
 
             val req = Request.Builder()
@@ -325,7 +354,7 @@ Examples:
             action = "chat",
             target = "",
             extra = "HTTP $lastCode:$lastErr",
-            reply = "बॉस, ग्रोक मॉडल एरर $lastCode:$lastErr"
+            reply = "बॉस, ग्रोक मॉडल एरर $lastCode आया है।"
         )
     }
 
@@ -345,10 +374,10 @@ Examples:
                 action = obj.optString("action", "chat"),
                 target = obj.optString("target", ""),
                 extra = obj.optString("extra", ""),
-                reply = obj.optString("reply", "ठीक है बॉस।")
+                reply = obj.optString("reply", "ठीक है बॉस!")
             )
         } catch (_: Exception) {
-            BrainDecision(spokenText, "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
+            BrainDecision(spokenText, "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए!" })
         }
     }
 
