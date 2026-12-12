@@ -374,11 +374,13 @@ class MainActivity : ComponentActivity() {
     private fun FeaturesTab() {
         val commands = listOf(
             "\"Hey Siri\" -> Chulbule andaaz mein Max jagana",
+            "\"YouTube aur Instagram split screen mein open karo\" -> Ek saath 2 apps",
             "\"YouTube par Arijit Singh ke song play karo\" -> Search karke auto-play",
+            "\"Instagram par Vishal Kumawat search karke follow karo\" -> Auto search & follow",
+            "\"Ise mere WhatsApp par status laga do\" -> Gallery photo/video ko status lagana",
+            "\"Is app mein search karke download karo\" -> Kisi bhi nayi app ko screen dekh kar chalana",
             "\"Mummy ko call lagao\" -> Emoji wale contacts ko bhi direct call",
-            "\"WhatsApp par Vishal Kumawat ko Hi bhejo\" -> Type karke auto-send",
-            "\"Screen par kya likha hai padh kar batao\" -> Live screen reader",
-            "\"Open YouTube / WhatsApp / Camera / Flashlight on\" -> Instant action"
+            "\"WhatsApp par Vishal Kumawat ko Hi bhejo\" -> Type karke auto-send"
         )
         Column(
             Modifier
@@ -472,7 +474,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + Top-Corner Glow + Fast Action + Chulbula Voice
+//  Foreground Service + Dynamic Island Plasma UI + Multi-Step Executor
 // =====================================================================
 
 class MaxService : Service() {
@@ -554,7 +556,7 @@ class MaxService : Service() {
             nm.createNotificationChannel(ch)
             builder = Notification.Builder(this, CHANNEL_ID)
         } else {
-             builder = Notification.Builder(this)
+            builder = Notification.Builder(this)
         }
 
         val stopIntent = Intent(this, MaxService::class.java)
@@ -617,6 +619,7 @@ class MaxService : Service() {
         lp.gravity = Gravity.TOP or Gravity.START
 
         val gv = EdgeGlowView(this)
+        gv.isThinking = false
         try {
             wm.addView(gv, lp)
             glowView = gv
@@ -727,8 +730,9 @@ class MaxService : Service() {
 
         activeJob = scope.launch {
             try {
-                // 1. Top-Corner Edge Glow ON + Bubble Green
+                // 1. Dynamic Island Plasma Capsule ON (Listening mode) + Bubble Green
                 showEdgeGlow()
+                glowView?.isThinking = false
                 bubble?.background = circle(0xFF2E7D32.toInt())
                 updateNotif("Max sunne ke liye taiyar hai...")
 
@@ -745,7 +749,8 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                // 4. Bubble Purple + Groq Whisper & Llama se decision le
+                // 4. Thinking spinner mode + Groq Whisper & Llama se multi-step decision le
+                glowView?.isThinking = true
                 bubble?.background = circle(0xFF6A1B9A.toInt())
                 lastDebugStatus.value = "Groq soch raha hai..."
                 updateNotif("Max soch raha hai...")
@@ -757,10 +762,11 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                // 5. INSTANT TASK EXECUTION (0.1s mein app khulega/call lagegi, bina TTS wait kiye!)
+                // 5. Multi-Step / Split-Screen / Universal Screen Agent Execution
+                glowView?.isThinking = false
                 val actionResult = withContext(Dispatchers.Main) {
                     try {
-                        executor.execute(decision.action, decision.target, decision.extra)
+                        executor.executeDecision(decision, brain)
                     } catch (e: Exception) {
                         "Error: ${e.message ?: "failed"}"
                     }
@@ -775,7 +781,7 @@ class MaxService : Service() {
                 lastDebugStatus.value = "Suna: ${decision.userSaid} | Action: $actionResult"
                 updateNotif("Max: ${decision.reply}")
 
-                // 7. Saath hi Cartesia ki nayi chulbuli awaaz mein jawab bole
+                // 7. Cartesia ki nayi chulbuli awaaz mein jawab bole
                 brain.speakText(decision.reply)
             } catch (e: Exception) {
                 val err = "Error: ${e.message ?: "unknown"}"
