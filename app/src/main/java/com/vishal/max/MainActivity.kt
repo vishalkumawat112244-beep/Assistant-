@@ -82,6 +82,10 @@ class MainActivity : ComponentActivity() {
         tick.value = tick.value + 1
     }
 
+    private val contactsCallLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        tick.value = tick.value + 1
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -114,6 +118,16 @@ class MainActivity : ComponentActivity() {
         return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
+    private fun hasContactsAndCall(t: Int): Boolean {
+        val c = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        val p = ContextCompat.checkSelfPermission(this, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        return c && p
+    }
+
+    private fun hasAccessibility(t: Int): Boolean {
+        return MaxAccessibilityService.instance != null
+    }
+
     private fun askOverlay() {
         val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))
         startActivity(i)
@@ -124,6 +138,11 @@ class MainActivity : ComponentActivity() {
         startActivity(i)
     }
 
+    private fun askAccessibility() {
+        val i = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        startActivity(i)
+    }
+
     private fun togglePower() {
         if (MaxService.running.value) {
             stopService(Intent(this, MaxService::class.java))
@@ -131,7 +150,7 @@ class MainActivity : ComponentActivity() {
         }
         val t = tick.value
         if (!hasMic(t) || !hasNotif(t) || !hasOverlay(t)) {
-            Toast.makeText(this, "Pehle neeche wali teeno permission do, Boss", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Pehle upar wali teeno permission do, Boss", Toast.LENGTH_LONG).show()
             return
         }
         ContextCompat.startForegroundService(this, Intent(this, MaxService::class.java))
@@ -151,7 +170,15 @@ class MainActivity : ComponentActivity() {
         ) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (tab.value == 0) {
-                    HomeTab(on, hasMic(refresh), hasNotif(refresh), hasOverlay(refresh), hasBattery(refresh))
+                    HomeTab(
+                        on,
+                        hasMic(refresh),
+                        hasNotif(refresh),
+                        hasOverlay(refresh),
+                        hasBattery(refresh),
+                        hasContactsAndCall(refresh),
+                        hasAccessibility(refresh)
+                    )
                 } else if (tab.value == 1) {
                     HistoryTab(refresh)
                 } else if (tab.value == 2) {
@@ -165,7 +192,15 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun HomeTab(on: Boolean, mic: Boolean, notif: Boolean, overlay: Boolean, battery: Boolean) {
+    private fun HomeTab(
+        on: Boolean,
+        mic: Boolean,
+        notif: Boolean,
+        overlay: Boolean,
+        battery: Boolean,
+        contactsCall: Boolean,
+        accessibility: Boolean
+    ) {
         val ring = if (on) Color(0xFF2EE6A6) else Color(0xFF2EC4FF)
 
         Column(
@@ -178,21 +213,21 @@ class MainActivity : ComponentActivity() {
         ) {
             Label("Namaste, Boss", Color(0xFFB0C4FF), 14, false)
             Label("MAX", Color.White, 32, true)
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(22.dp))
 
             Box(
                 Modifier
-                    .size(170.dp)
+                    .size(160.dp)
                     .clip(CircleShape)
                     .background(Brush.radialGradient(listOf(Color(0xFF123A7A), Color(0xFF071533))))
                     .border(3.dp, ring, CircleShape)
                     .clickable { togglePower() },
                 Alignment.Center
             ) {
-                Label("\u23FB", ring, 68, false)
+                Label("\u23FB", ring, 64, false)
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
             Label("MAX Voice Assistant", Color.White, 18, true)
             Label(
                 if (on) "Chalu hai - 'Hey Siri' bolo ya bubble dabao" else "Band hai - chalane ke liye power dabao",
@@ -200,7 +235,7 @@ class MainActivity : ComponentActivity() {
                 13,
                 false
             )
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(20.dp))
 
             PermRow("Mic permission", mic) {
                 micLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -214,6 +249,16 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(10.dp))
             PermRow("Dusre apps ke upar dikhana (bubble)", overlay) {
                 askOverlay()
+            }
+            Spacer(Modifier.height(10.dp))
+            PermRow("Contacts & Direct Call permission", contactsCall) {
+                contactsCallLauncher.launch(
+                    arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            PermRow("Accessibility (Screen Read & Auto-Click)", accessibility) {
+                askAccessibility()
             }
             Spacer(Modifier.height(10.dp))
             PermRow("Battery: Unrestricted (zaroori)", battery) {
@@ -280,6 +325,7 @@ class MainActivity : ComponentActivity() {
     private fun SettingsTab() {
         val groqOk = BuildConfig.GROQ_API_KEY.trim().isNotEmpty()
         val cartesiaOk = BuildConfig.CARTESIA_API_KEY.trim().isNotEmpty()
+        val accOk = MaxAccessibilityService.instance != null
         val lastStatus = MaxService.lastDebugStatus.value
 
         Column(
@@ -299,15 +345,22 @@ class MainActivity : ComponentActivity() {
                     .padding(14.dp)
             ) {
                 Label(
-                    "Groq Whisper + Llama: ${if (groqOk) "Connected (${BuildConfig.GROQ_API_KEY.take(8)}...)" else "MISSING!"}",
+                    "Groq Whisper + Llama: ${if (groqOk) "Connected" else "MISSING!"}",
                     if (groqOk) Color(0xFF2EE6A6) else Color(0xFFFF8A80),
                     14,
                     true
                 )
                 Spacer(Modifier.height(6.dp))
                 Label(
-                    "Cartesia Voice Key: ${if (cartesiaOk) "Connected" else "MISSING!"}",
+                    "Cartesia Voice (4459a9a5...): ${if (cartesiaOk) "Connected" else "MISSING!"}",
                     if (cartesiaOk) Color(0xFF2EE6A6) else Color(0xFFFF8A80),
+                    14,
+                    true
+                )
+                Spacer(Modifier.height(6.dp))
+                Label(
+                    "Accessibility Screen Control: ${if (accOk) "Active" else "Band hai (Home se on karein)"}",
+                    if (accOk) Color(0xFF2EE6A6) else Color(0xFFFFB74D),
                     14,
                     true
                 )
@@ -320,12 +373,12 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FeaturesTab() {
         val commands = listOf(
-            "\"Hey Siri\" -> Max ko jagane ke liye",
-            "\"Open YouTube / YouTube kholo\" -> YouTube kholne ke liye",
-            "\"Open WhatsApp / WhatsApp kholo\" -> WhatsApp kholne ke liye",
-            "\"YouTube par Arijit Singh ke gaane chalao\" -> Seedha search & play",
-            "\"Flashlight on / off\" -> Torch chalane ke liye",
-            "\"Hello kya kar rahe ho / koi bhi Hindi-English sawal\" -> Groq AI se jawab"
+            "\"Hey Siri\" -> Chulbule andaaz mein Max jagana",
+            "\"YouTube par Arijit Singh ke song play karo\" -> Search karke auto-play",
+            "\"Mummy ko call lagao\" -> Emoji wale contacts ko bhi direct call",
+            "\"WhatsApp par Vishal Kumawat ko Hi bhejo\" -> Type karke auto-send",
+            "\"Screen par kya likha hai padh kar batao\" -> Live screen reader",
+            "\"Open YouTube / WhatsApp / Camera / Flashlight on\" -> Instant action"
         )
         Column(
             Modifier
@@ -333,7 +386,7 @@ class MainActivity : ComponentActivity() {
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
-            Label("Max Voice Commands (Hindi + English)", Color.White, 20, true)
+            Label("Max Super Features", Color.White, 20, true)
             Spacer(Modifier.height(16.dp))
             for (cmd in commands) {
                 Column(
@@ -419,7 +472,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + Vosk Wake-Word + Groq Whisper/Llama + Cartesia
+//  Foreground Service + Top-Corner Glow + Fast Action + Chulbula Voice
 // =====================================================================
 
 class MaxService : Service() {
@@ -501,7 +554,7 @@ class MaxService : Service() {
             nm.createNotificationChannel(ch)
             builder = Notification.Builder(this, CHANNEL_ID)
         } else {
-            builder = Notification.Builder(this)
+             builder = Notification.Builder(this)
         }
 
         val stopIntent = Intent(this, MaxService::class.java)
@@ -674,17 +727,17 @@ class MaxService : Service() {
 
         activeJob = scope.launch {
             try {
-                // 1. Screen edge glow ON + Bubble Green
+                // 1. Top-Corner Edge Glow ON + Bubble Green
                 showEdgeGlow()
                 bubble?.background = circle(0xFF2E7D32.toInt())
-                updateNotif("Max: बताओ बॉस, क्या करना है?")
+                updateNotif("Max sunne ke liye taiyar hai...")
 
-                // 2. Greeting bole
+                // 2. Har baar naya chulbula greeting bole
                 brain.speakGreeting()
 
                 // 3. Silent audio recording (Hindi + English mix)
                 updateNotif("Max sun raha hai... boliye Boss")
-                val wavBytes = wakeEngine.recordCommandAudio(8500L)
+                val wavBytes = wakeEngine.recordCommandAudio(8000L)
 
                 if (wavBytes == null) {
                     lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
@@ -704,7 +757,7 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                // 5. Real task execute kare (YouTube, WhatsApp, Flashlight, Search, etc.)
+                // 5. INSTANT TASK EXECUTION (0.1s mein app khulega/call lagegi, bina TTS wait kiye!)
                 val actionResult = withContext(Dispatchers.Main) {
                     try {
                         executor.execute(decision.action, decision.target, decision.extra)
@@ -722,7 +775,7 @@ class MaxService : Service() {
                 lastDebugStatus.value = "Suna: ${decision.userSaid} | Action: $actionResult"
                 updateNotif("Max: ${decision.reply}")
 
-                // 7. Cartesia ki saaf Hindi awaaz mein jawab bole
+                // 7. Saath hi Cartesia ki nayi chulbuli awaaz mein jawab bole
                 brain.speakText(decision.reply)
             } catch (e: Exception) {
                 val err = "Error: ${e.message ?: "unknown"}"
