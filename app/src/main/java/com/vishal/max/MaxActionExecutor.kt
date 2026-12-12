@@ -11,21 +11,46 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 
 class MaxActionExecutor(private val context: Context) {
 
-    fun execute(action: String, target: String, extra: String): String {
+    suspend fun executeDecision(decision: BrainDecision, brain: MaxBrain): String {
+        val steps = decision.steps
+        if (steps.isEmpty()) {
+            return executeSingle(decision.action, decision.target, decision.extra, brain)
+        }
+        val results = mutableListOf<String>()
+        for (i in steps.indices) {
+            val step = steps[i]
+            val res = executeSingle(step.action, step.target, step.extra, brain)
+            results.add(res)
+            if (i < steps.size - 1) {
+                delay(1100L)
+            }
+        }
+        return results.joinToString(" -> ")
+    }
+
+    private suspend fun executeSingle(action: String, target: String, extra: String, brain: MaxBrain): String {
         val act = action.lowercase().trim()
         val tgt = target.trim()
 
         return when (act) {
             "open_app" -> openApp(tgt)
+            "split_screen" -> openSplitScreen(tgt)
             "youtube_play", "youtube_search" -> playOnYouTube(tgt)
+            "instagram_follow" -> followOnInstagram(tgt)
+            "whatsapp_status" -> postCurrentMediaToWhatsAppStatus()
+            "screen_agent" -> runUniversalScreenAgent(tgt, brain)
             "google_search" -> searchOnGoogle(tgt)
             "call" -> callContactOrNumber(tgt)
             "whatsapp" -> sendWhatsApp(tgt, extra)
             "torch" -> setTorch(tgt.lowercase() != "off")
+            "brightness" -> openDisplaySettings()
             "read_screen" -> readScreen()
             "settings" -> openSettings()
             else -> "Baatcheet"
@@ -40,6 +65,33 @@ class MaxActionExecutor(private val context: Context) {
             }
             context.startActivity(i)
             return "Camera khola"
+        }
+        if (n.contains("gallery") || n.contains("galery") || n.contains("photos")) {
+            val galleryPkgs = listOf(
+                "com.coloros.gallery3d",
+                "com.oneplus.gallery",
+                "com.google.android.apps.photos",
+                "com.miui.gallery",
+                "com.sec.android.gallery3d"
+            )
+            for (gp in galleryPkgs) {
+                val launch = context.packageManager.getLaunchIntentForPackage(gp)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(launch)
+                    return "Gallery kholi"
+                }
+            }
+            val viewGallery = Intent(Intent.ACTION_VIEW).apply {
+                type = "image/*"
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return try {
+                context.startActivity(viewGallery)
+                "Gallery kholi"
+            } catch (_: Exception) {
+                "Gallery nahi mili"
+            }
         }
         if (n.contains("setting")) return openSettings()
 
@@ -66,6 +118,91 @@ class MaxActionExecutor(private val context: Context) {
             }
         }
         return "$name nahi mila"
+    }
+
+    private suspend fun openSplitScreen(targetPair: String): String {
+        val parts = targetPair.split("|", ",", " and ", " aur ").map { it.trim() }.filter { it.isNotEmpty() }
+        val app1 = parts.getOrElse(0) { "youtube" }
+        val app2 = parts.getOrElse(1) { "instagram" }
+
+        val svc = MaxAccessibilityService.instance
+        openApp(app1)
+        delay(1200L)
+        if (svc != null && svc.triggerSplitScreen()) {
+            delay(900L)
+            openApp(app2)
+            return "$app1 aur $app2 Split Screen mein khole"
+        } else {
+            openApp(app2)
+            return "$app1 ke baad $app2 khola (Split screen ke liye Accessibility on karein)"
+        }
+    }
+
+    private fun followOnInstagram(username: String): String {
+        if (username.isNotBlank()) {
+            MaxAccessibilityService.scheduleInstagramFollow(username)
+        }
+        return openApp("instagram")
+    }
+
+    private fun postCurrentMediaToWhatsAppStatus(): String {
+        val svc = MaxAccessibilityService.instance
+            ?: return "Accessibility permission chalu nahi hai Boss"
+        MaxAccessibilityService.scheduleWhatsAppStatusPost()
+        // Trigger immediate accessibility scan by performing a harmless check
+        val root = svc.rootInActiveWindow
+        if (root != null) {
+            val shareBtn = findShareNode(root)
+            if (shareBtn != null) {
+                shareBtn.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+            }
+        }
+        return "WhatsApp Status par lagaya ja raha hai"
+    }
+
+    private fun findShareNode(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node == null) return null
+        val t = node.text?.toString().orEmpty()
+        val d = node.contentDescription?.toString().orEmpty()
+        if (node.isClickable && (t.contains("Share", true) || d.contains("Share", true) || t.contains("शेयर"))) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findShareNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private suspend fun runUniversalScreenAgent(goal: String, brain: MaxBrain): String {
+        val svc = MaxAccessibilityService.instance
+            ?: return "Accessibility permission on karein Boss"
+
+        for (step in 1..4) {
+            val snapshot = withContext(Dispatchers.Main) {
+                svc.captureInteractiveScreenSnapshot()
+            }
+            if (snapshot.isBlank()) break
+
+            val decision = withContext(Dispatchers.IO) {
+                brain.decideNextScreenStep(goal, snapshot, step)
+            } ?: break
+
+            val op = decision.optString("op", "done")
+            val nodeId = decision.optInt("node_id", -1)
+            val text = decision.optString("text", "")
+            val done = decision.optBoolean("done", false)
+
+            if (op == "done" || done) {
+                return "Screen task '$goal' poora kiya"
+            }
+
+            withContext(Dispatchers.Main) {
+                svc.executeSnapshotAction(op, nodeId, text)
+            }
+            delay(1300L)
+        }
+        return "Screen par '$goal' execute kiya"
     }
 
     private fun findPackageByLabel(query: String): String? {
@@ -118,9 +255,6 @@ class MaxActionExecutor(private val context: Context) {
         return "Google par '$query' search kiya"
     }
 
-    /**
-     * Emoji hata kar aur Hindi/Hinglish spelling variations ("mammy" -> "mummy") ko ek samaan banata hai
-     */
     private fun normalizePhoneticName(raw: String): String {
         var s = raw.lowercase()
             .replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
@@ -235,6 +369,14 @@ class MaxActionExecutor(private val context: Context) {
         } catch (_: Exception) {
             "Flashlight error"
         }
+    }
+
+    private fun openDisplaySettings(): String {
+        val i = Intent(Settings.ACTION_DISPLAY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(i)
+        return "Display Settings kholi"
     }
 
     private fun openSettings(): String {
