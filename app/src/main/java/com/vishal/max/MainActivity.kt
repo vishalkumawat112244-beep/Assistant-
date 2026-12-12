@@ -569,6 +569,7 @@ class MaxService : Service() {
             private var downY = 0f
             private var moved = false
 
+            
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 if (event.action == MotionEvent.ACTION_DOWN) {
                     startX = lp.x
@@ -643,7 +644,7 @@ class MaxService : Service() {
                 val pastContext = memory.buildPromptContext()
                 val decision = brain.thinkWithAudio(wav, pastContext)
 
-                if (decision.action == "silent" || decision.userSaid.isBlank()) {
+                if (decision.reply.isBlank()) {
                     return@launch
                 }
 
