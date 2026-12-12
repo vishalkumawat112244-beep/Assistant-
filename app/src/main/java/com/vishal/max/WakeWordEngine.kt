@@ -24,11 +24,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
 
-data class CommandCapture(
-    val matchedText: String,
-    val wavBytes: ByteArray?
-)
-
 class WakeWordEngine(
     private val context: Context,
     private val onWakeWordDetected: () -> Unit
@@ -38,13 +33,13 @@ class WakeWordEngine(
     private var listenJob: Job? = null
 
     @Volatile
-    private var mode = 0 // 0 = wake word, 1 = muted, 2 = listening command
+    private var mode = 0 // 0 = wake word ("hey siri"), 1 = muted (speaking), 2 = recording command WAV
 
     @Volatile
     private var ignoreUntilMs = 0L
 
     @Volatile
-    private var commandDeferred: CompletableDeferred<CommandCapture>? = null
+    private var audioDeferred: CompletableDeferred<ByteArray?>? = null
 
     fun start() {
         if (listenJob?.isActive == true) return
@@ -59,28 +54,31 @@ class WakeWordEngine(
     }
 
     fun resumeWakeWord() {
-        commandDeferred?.complete(CommandCapture("", null))
-        commandDeferred = null
+        audioDeferred?.complete(null)
+        audioDeferred = null
         ignoreUntilMs = System.currentTimeMillis() + 500L
         mode = 0
     }
 
-    suspend fun listenCommandWithAudio(timeoutMs: Long = 7500L): CommandCapture {
-        val def = CompletableDeferred<CommandCapture>()
-        commandDeferred = def
+    /**
+     * Usi chalte hue mic se Hindi + English command ki WAV audio record kare (bina kisi beep ke)
+     */
+    suspend fun recordCommandAudio(timeoutMs: Long = 8500L): ByteArray? {
+        val def = CompletableDeferred<ByteArray?>()
+        audioDeferred = def
         ignoreUntilMs = System.currentTimeMillis() + 100L
         mode = 2
         val result = withTimeoutOrNull(timeoutMs) {
             def.await()
-        } ?: CommandCapture("", null)
-        commandDeferred = null
+        }
+        audioDeferred = null
         mode = 1
         return result
     }
 
     fun stop() {
         mode = 1
-        commandDeferred?.complete(CommandCapture("", null))
+        audioDeferred?.complete(null)
         listenJob?.cancel()
         listenJob = null
         try {
@@ -133,26 +131,10 @@ class WakeWordEngine(
         )
         if (minBuf <= 0) return
 
-        val grammar = """
-            [
-              "hey siri",
-              "open youtube",
-              "open whatsapp",
-              "open instagram",
-              "open camera",
-              "open settings",
-              "open chrome",
-              "open google",
-              "flashlight on",
-              "flashlight off",
-              "torch on",
-              "torch off",
-              "[unk]"
-            ]
-        """.trimIndent()
-
-        val recognizer = try {
-            Recognizer(voskModel, sampleRate.toFloat(), grammar)
+        // Vosk sirf wake-word "hey siri" ke liye chalega
+        val wakeGrammar = "[\"hey siri\", \"[unk]\"]"
+        val wakeRecognizer = try {
+            Recognizer(voskModel, sampleRate.toFloat(), wakeGrammar)
         } catch (_: Exception) {
             return
         }
@@ -166,7 +148,7 @@ class WakeWordEngine(
         )
 
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recognizer.close()
+            wakeRecognizer.close()
             recorder.release()
             return
         }
@@ -174,13 +156,11 @@ class WakeWordEngine(
         val buf = ShortArray(minBuf / 2)
         var lastTriggerMs = 0L
         var lastMode = 0
-        var latestPartial = ""
-        var lastChangeMs = 0L
 
         val pcmBuffer = ByteArrayOutputStream()
         var speechDetected = false
         var silenceMs = 0L
-        var cmdDurationMs = 0L
+        var recordDurationMs = 0L
 
         try {
             recorder.startRecording()
@@ -193,13 +173,11 @@ class WakeWordEngine(
 
                 val curMode = mode
                 if (curMode != lastMode) {
-                    recognizer.reset()
-                    latestPartial = ""
-                    lastChangeMs = 0L
+                    wakeRecognizer.reset()
                     pcmBuffer.reset()
                     speechDetected = false
                     silenceMs = 0L
-                    cmdDurationMs = 0L
+                    recordDurationMs = 0L
                     lastMode = curMode
                 }
 
@@ -209,20 +187,20 @@ class WakeWordEngine(
                 }
 
                 if (curMode == 0) {
-                    val isFinal = recognizer.acceptWaveForm(buf, read)
-                    val jsonStr = if (isFinal) recognizer.result else recognizer.partialResult
+                    val isFinal = wakeRecognizer.acceptWaveForm(buf, read)
+                    val jsonStr = if (isFinal) wakeRecognizer.result else wakeRecognizer.partialResult
                     val text = extractText(jsonStr, isFinal).lowercase().trim()
 
                     if (text.contains("hey siri") && (now - lastTriggerMs > 3000L)) {
                         lastTriggerMs = now
                         mode = 1
-                        recognizer.reset()
+                        wakeRecognizer.reset()
                         onWakeWordDetected()
                     }
                 } else if (curMode == 2) {
-                    // 1. Audio bytes save karo taaki free-speech (Hindi/English) Gemini ko bhej sakein
                     val chunkMs = (read * 1000L) / sampleRate
-                    cmdDurationMs += chunkMs
+                    recordDurationMs += chunkMs
+
                     var sumSq = 0.0
                     val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
                     for (i in 0 until read) {
@@ -233,41 +211,22 @@ class WakeWordEngine(
                     pcmBuffer.write(byteBuf.array())
 
                     val rms = sqrt(sumSq / read)
-                    if (rms > 220.0) {
+                    if (rms > 200.0) {
                         speechDetected = true
                         silenceMs = 0L
                     } else {
                         silenceMs += chunkMs
                     }
 
-                    // 2. Saath hi offline fast commands check karo
-                    val isFinal = recognizer.acceptWaveForm(buf, read)
-                    val jsonStr = if (isFinal) recognizer.result else recognizer.partialResult
-                    val text = extractText(jsonStr, isFinal)
-                        .lowercase()
-                        .replace("[unk]", "")
-                        .trim()
-
-                    if (text.isNotEmpty() && !text.contains("hey siri")) {
-                        if (text != latestPartial) {
-                            latestPartial = text
-                            lastChangeMs = now
-                        }
-                        if (isFinal || (now - lastChangeMs > 900L)) {
-                            mode = 1
-                            commandDeferred?.complete(CommandCapture(latestPartial, null))
-                            continue
-                        }
-                    }
-
-                    // 3. Agar koi normal sawal bola hai (jaise "Hello kya kar rahe ho") aur 1.2s se chup hai toh WAV bhejo
-                    if (speechDetected && cmdDurationMs >= 1800L && silenceMs >= 1200L) {
+                    // User ne bola aur ab 1.2s se chup hai -> WAV complete!
+                    if (speechDetected && recordDurationMs >= 1600L && silenceMs >= 1200L) {
                         val wav = pcmToWav(pcmBuffer.toByteArray(), sampleRate)
                         mode = 1
-                        commandDeferred?.complete(CommandCapture("", wav))
-                    } else if (!speechDetected && cmdDurationMs >= 5000L) {
+                        audioDeferred?.complete(wav)
+                    } else if (!speechDetected && recordDurationMs >= 5000L) {
+                        // 5 second tak bilkul shanti rahi
                         mode = 1
-                        commandDeferred?.complete(CommandCapture("", null))
+                        audioDeferred?.complete(null)
                     }
                 }
             }
@@ -278,7 +237,7 @@ class WakeWordEngine(
             } catch (_: Exception) {
             }
             recorder.release()
-            recognizer.close()
+            wakeRecognizer.close()
         }
     }
 
