@@ -10,6 +10,7 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -85,6 +86,9 @@ class MaxBrain(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     suspend fun recordCommandWav(): ByteArray? = withContext(Dispatchers.IO) {
+        // Purane mic/speaker ko settle hone ke liye 250ms pause
+        delay(250L)
+
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
@@ -93,32 +97,40 @@ class MaxBrain(private val context: Context) {
         )
         if (minBuf <= 0) return@withContext null
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            return@withContext null
+        var recorder: AudioRecord? = null
+        // 3 baar retry taaki mic busy hone par bhi khul jaye
+        for (attempt in 1..3) {
+            val r = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+            if (r.state == AudioRecord.STATE_INITIALIZED) {
+                recorder = r
+                break
+            } else {
+                r.release()
+                delay(200L)
+            }
         }
+
+        val activeRec = recorder ?: return@withContext null
 
         val pcmOut = ByteArrayOutputStream()
         val buf = ShortArray(minBuf / 2)
         var speechDetected = false
         var silenceMs = 0L
         var totalMs = 0L
-        val maxTotalMs = 12000L
-        val maxWaitStartMs = 5500L
-        val stopAfterSilenceMs = 1300L
+        val maxTotalMs = 11000L
+        val maxWaitStartMs = 6000L
+        val stopAfterSilenceMs = 1400L
 
         try {
-            recorder.startRecording()
+            activeRec.startRecording()
             while (isActive && totalMs < maxTotalMs) {
-                val read = recorder.read(buf, 0, buf.size)
+                val read = activeRec.read(buf, 0, buf.size)
                 if (read > 0) {
                     val chunkMs = (read * 1000L) / sampleRate
                     totalMs += chunkMs
@@ -133,7 +145,8 @@ class MaxBrain(private val context: Context) {
                     pcmOut.write(byteBuf.array())
 
                     val rms = sqrt(sumSq / read)
-                    if (rms > 650.0) {
+                    // 250.0 threshold taaki dheemi awaaz bhi aasaani se pakdi jaye
+                    if (rms > 250.0) {
                         speechDetected = true
                         silenceMs = 0L
                     } else {
@@ -146,20 +159,21 @@ class MaxBrain(private val context: Context) {
                     if (!speechDetected && totalMs >= maxWaitStartMs) {
                         break
                     }
+                } else if (read < 0) {
+                    break
                 }
             }
         } catch (_: Exception) {
         } finally {
             try {
-                recorder.stop()
+                activeRec.stop()
             } catch (_: Exception) {
             }
-            recorder.release()
+            activeRec.release()
         }
 
-        if (!speechDetected) return@withContext null
         val pcmBytes = pcmOut.toByteArray()
-        if (pcmBytes.size < 3200) return@withContext null
+        if (!speechDetected || pcmBytes.size < 3200) return@withContext null
         return@withContext pcmToWav(pcmBytes, sampleRate)
     }
 
@@ -191,12 +205,12 @@ JSON format exact aisa hona chahiye:
 }
 
 Rules:
-- Agar user bole 'YouTube open karo' -> action: "open_app", target: "youtube", reply: "ठीक है बॉस, यूट्यूब खोल रहा हूँ।"
-- Agar user bole 'YouTube par Arijit Singh ke gaane chalao' ya pehle YouTube khola tha aur ab bole 'is par comedy video chalao' -> action: "youtube_search", target: "Arijit Singh songs" (ya "comedy video").
-- Agar user bole 'WhatsApp kholo' -> action: "open_app", target: "whatsapp".
-- Agar user bole 'Flashlight on karo' -> action: "torch", target: "on".
-- Agar user pichhli baat ke baare mein pooche ('maine abhi kya bola tha', 'tumne kya khola tha') -> memory dekh kar action: "chat" aur reply mein sahi jawab do.
-- Agar koi normal sawal pooche -> action: "chat".
+- Agar user bole 'YouTube open karo' ya 'Open YouTube' -> action: "open_app", target: "youtube", reply: "ठीक है बॉस, यूट्यूब खोल रहा हूँ।"
+- Agar user bole 'YouTube par Arijit Singh ke gaane chalao' -> action: "youtube_search", target: "Arijit Singh songs", reply: "ठीक है बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ।"
+- Agar user bole 'WhatsApp kholo' ya 'Open WhatsApp' -> action: "open_app", target: "whatsapp", reply: "ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।"
+- Agar user bole 'Flashlight on karo' -> action: "torch", target: "on", reply: "ठीक है बॉस, फ्लैशलाइट चालू कर दी है।"
+- Agar user pichhli baat ke baare mein pooche -> memory dekh kar action: "chat" aur reply mein sahi jawab do.
+- Agar koi normal sawal pooche -> action: "chat" aur reply mein saaf aur chhota jawab do.
         """.trimIndent()
 
         val textPart = JSONObject().apply { put("text", instruction) }
@@ -231,7 +245,7 @@ Rules:
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext BrainDecision("", "chat", "", "", "माफ करना बॉस, अभी जवाब नहीं मिल पाया।")
+                    return@withContext BrainDecision("", "chat", "", "", "माफ करना बॉस, जेमिनी सर्वर से जवाब नहीं मिला।")
                 }
                 val root = JSONObject(raw)
                 val rawText = root.optJSONArray("candidates")
