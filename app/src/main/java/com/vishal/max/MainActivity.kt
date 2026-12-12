@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -367,7 +368,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + "Hey Siri" + Memory + Real Task Execution
+//  Foreground Service + "Hey Siri" + Memory + Crash-Proof Execution
 // =====================================================================
 
 class MaxService : Service() {
@@ -379,7 +380,17 @@ class MaxService : Service() {
         private const val ACTION_STOP = "com.vishal.max.STOP"
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val crashGuard = CoroutineExceptionHandler { _, throwable ->
+        try {
+            hideEdgeGlow()
+            bubble?.background = circle(0xFF1565C0.toInt())
+            updateNotif("Error: ${throwable.message ?: "unknown"}")
+            wakeEngine.resume()
+        } catch (_: Exception) {
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + crashGuard)
     private lateinit var brain: MaxBrain
     private lateinit var memory: MaxMemory
     private lateinit var executor: MaxActionExecutor
@@ -459,8 +470,11 @@ class MaxService : Service() {
     }
 
     private fun updateNotif(text: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(text))
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildNotification(text))
+        } catch (_: Exception) {
+        }
     }
 
     private fun circle(color: Int): GradientDrawable {
@@ -629,15 +643,24 @@ class MaxService : Service() {
 
                 // 5. Real task execute kare (YouTube, WhatsApp, Flashlight, Search, etc.)
                 val actionResult = withContext(Dispatchers.Main) {
-                    executor.execute(decision.action, decision.target, decision.extra)
+                    try {
+                        executor.execute(decision.action, decision.target, decision.extra)
+                    } catch (e: Exception) {
+                        "Error: ${e.message ?: "failed"}"
+                    }
                 }
 
                 // 6. Memory mein save kare taaki aage yaad rahe
-                memory.saveTurn(decision.userSaid, actionResult, decision.reply)
+                try {
+                    memory.saveTurn(decision.userSaid, actionResult, decision.reply)
+                } catch (_: Exception) {
+                }
 
                 // 7. Cartesia ki saaf Hindi awaaz mein jawab bole
                 updateNotif("Max bol raha hai...")
                 brain.speakText(decision.reply)
+            } catch (e: Exception) {
+                updateNotif("Error: ${e.message ?: "unknown"}")
             } finally {
                 withContext(Dispatchers.Main) {
                     hideEdgeGlow()
