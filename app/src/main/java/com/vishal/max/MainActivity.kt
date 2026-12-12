@@ -19,6 +19,9 @@ import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -66,8 +69,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
@@ -368,7 +375,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + "Hey Siri" + Memory + Crash-Proof Execution
+//  Foreground Service + "Hey Siri" + SpeechRecognizer + Memory + Tasks
 // =====================================================================
 
 class MaxService : Service() {
@@ -400,6 +407,7 @@ class MaxService : Service() {
     private var bubble: TextView? = null
     private var glowView: EdgeGlowView? = null
     private var activeJob: Job? = null
+    private var speechRecognizer: SpeechRecognizer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -562,7 +570,7 @@ class MaxService : Service() {
         tv.elevation = 14f * density
         tv.background = circle(0xFF1565C0.toInt())
 
-        tv.setOnTouchListener(object : View.OnTouchListener {
+     tv.setOnTouchListener(object : View.OnTouchListener {
             private var startX = 0
             private var startY = 0
             private var downX = 0f
@@ -605,9 +613,87 @@ class MaxService : Service() {
         bubble = tv
     }
 
+    private fun destroyRecognizer() {
+        try {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        speechRecognizer = null
+    }
+
+    private suspend fun listenSpeechText(): String? {
+        // Wake-word AudioRecord ko poori tarah release hone ka time do
+        delay(250L)
+        return withTimeoutOrNull(9000L) {
+            suspendCancellableCoroutine { cont ->
+                destroyRecognizer()
+                val sr = SpeechRecognizer.createSpeechRecognizer(this@MaxService)
+                speechRecognizer = sr
+
+                var latestPartial = ""
+                var finished = false
+
+                fun complete(value: String?) {
+                    if (!finished && cont.isActive) {
+                        finished = true
+                        destroyRecognizer()
+                        cont.resume(value)
+                    }
+                }
+
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+
+                    override fun onError(error: Int) {
+                        complete(latestPartial.ifBlank { null })
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val best = list?.firstOrNull()?.trim().orEmpty()
+                        complete(best.ifBlank { latestPartial.ifBlank { null } })
+                    }
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val p = list?.firstOrNull()?.trim().orEmpty()
+                        if (p.isNotEmpty()) {
+                            latestPartial = p
+                        }
+                    }
+
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                }
+
+                cont.invokeOnCancellation {
+                    destroyRecognizer()
+                }
+
+                try {
+                    sr.startListening(intent)
+                } catch (_: Exception) {
+                    complete(null)
+                }
+            }
+        }
+    }
+
     private fun triggerAssistant() {
         if (activeJob?.isActive == true) {
             activeJob?.cancel()
+            destroyRecognizer()
             brain.stopSpeaking()
             hideEdgeGlow()
             bubble?.background = circle(0xFF1565C0.toInt())
@@ -628,18 +714,20 @@ class MaxService : Service() {
                 // 2. Greeting bole
                 brain.speakGreeting()
 
-                // 3. Bina beep ke command sune
+                // 3. System SpeechRecognizer se Hindi + English command sune
                 updateNotif("Max sun raha hai... boliye Boss")
-                val wav = brain.recordCommandWav()
-                if (wav == null) {
+                val spoken = listenSpeechText()
+
+                if (spoken.isNullOrBlank()) {
+                    updateNotif("Kuchh sunai nahi diya Boss")
                     return@launch
                 }
 
-                // 4. Memory ke saath Gemini se decision le
+                // 4. Bubble Purple + Memory ke saath Gemini se decision le
                 bubble?.background = circle(0xFF6A1B9A.toInt())
-                updateNotif("Max soch raha hai...")
+                updateNotif("Suna: $spoken")
                 val pastContext = memory.buildPromptContext()
-                val decision = brain.thinkWithMemory(wav, pastContext)
+                val decision = brain.thinkWithText(spoken, pastContext)
 
                 // 5. Real task execute kare (YouTube, WhatsApp, Flashlight, Search, etc.)
                 val actionResult = withContext(Dispatchers.Main) {
@@ -657,12 +745,13 @@ class MaxService : Service() {
                 }
 
                 // 7. Cartesia ki saaf Hindi awaaz mein jawab bole
-                updateNotif("Max bol raha hai...")
+                updateNotif("Max: ${decision.reply}")
                 brain.speakText(decision.reply)
             } catch (e: Exception) {
                 updateNotif("Error: ${e.message ?: "unknown"}")
             } finally {
                 withContext(Dispatchers.Main) {
+                    destroyRecognizer()
                     hideEdgeGlow()
                     bubble?.background = circle(0xFF1565C0.toInt())
                     updateNotif("'Hey Siri' bolo ya bubble dabao")
@@ -674,6 +763,7 @@ class MaxService : Service() {
 
     override fun onDestroy() {
         activeJob?.cancel()
+        destroyRecognizer()
         wakeEngine.stop()
         brain.stopSpeaking()
         hideEdgeGlow()
