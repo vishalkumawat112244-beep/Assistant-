@@ -29,7 +29,7 @@ class WakeWordEngine(
     private var listenJob: Job? = null
 
     @Volatile
-    private var mode = 0 // 0 = wake word, 1 = muted (speaking), 2 = listening command
+    private var mode = 0 // 0 = wake word, 1 = muted, 2 = listening command
 
     @Volatile
     private var ignoreUntilMs = 0L
@@ -45,30 +45,21 @@ class WakeWordEngine(
         }
     }
 
-    /**
-     * Jab Max khud bol raha ho tab mic mute rakho taaki apni awaaz na sune
-     */
     fun muteWhileSpeaking() {
         mode = 1
     }
 
-    /**
-     * Wapas "Hey Siri" sunne ke mode mein aao
-     */
     fun resumeWakeWord() {
         commandDeferred?.complete("")
         commandDeferred = null
-        ignoreUntilMs = System.currentTimeMillis() + 600L
+        ignoreUntilMs = System.currentTimeMillis() + 500L
         mode = 0
     }
 
-    /**
-     * Isi chalte hue mic se user ki command sune (bina mic restart kiye, bina beep ke)
-     */
-    suspend fun listenCommand(timeoutMs: Long = 7500L): String {
+    suspend fun listenCommand(timeoutMs: Long = 6500L): String {
         val def = CompletableDeferred<String>()
         commandDeferred = def
-        ignoreUntilMs = System.currentTimeMillis() + 150L
+        ignoreUntilMs = System.currentTimeMillis() + 100L
         mode = 2
         val result = withTimeoutOrNull(timeoutMs) {
             def.await()
@@ -133,17 +124,33 @@ class WakeWordEngine(
         )
         if (minBuf <= 0) return
 
-        val wakeGrammar = "[\"hey siri\", \"[unk]\"]"
-        val wakeRec = try {
-            Recognizer(voskModel, sampleRate.toFloat(), wakeGrammar)
-        } catch (_: Exception) {
-            return
-        }
+        // Single lightweight grammar recognizer (low RAM, fast, accurate)
+        val grammar = """
+            [
+              "hey siri",
+              "open youtube",
+              "open whatsapp",
+              "open instagram",
+              "open camera",
+              "open settings",
+              "open chrome",
+              "open google",
+              "flashlight on",
+              "flashlight off",
+              "torch on",
+              "torch off",
+              "what can you do",
+              "who are you",
+              "what is the weather",
+              "what time is it",
+              "play songs on youtube",
+              "[unk]"
+            ]
+        """.trimIndent()
 
-        val cmdRec = try {
-            Recognizer(voskModel, sampleRate.toFloat())
+        val recognizer = try {
+            Recognizer(voskModel, sampleRate.toFloat(), grammar)
         } catch (_: Exception) {
-            wakeRec.close()
             return
         }
 
@@ -156,8 +163,7 @@ class WakeWordEngine(
         )
 
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            wakeRec.close()
-            cmdRec.close()
+            recognizer.close()
             recorder.release()
             return
         }
@@ -166,8 +172,7 @@ class WakeWordEngine(
         var lastTriggerMs = 0L
         var lastMode = 0
         var latestPartial = ""
-        var speechStartedMs = 0L
-        var lastPartialChangeMs = 0L
+        var lastChangeMs = 0L
 
         try {
             recorder.startRecording()
@@ -180,11 +185,9 @@ class WakeWordEngine(
 
                 val curMode = mode
                 if (curMode != lastMode) {
-                    wakeRec.reset()
-                    cmdRec.reset()
+                    recognizer.reset()
                     latestPartial = ""
-                    speechStartedMs = 0L
-                    lastPartialChangeMs = 0L
+                    lastChangeMs = 0L
                     lastMode = curMode
                 }
 
@@ -193,40 +196,30 @@ class WakeWordEngine(
                     continue
                 }
 
-                if (curMode == 0) {
-                    // MODE 0: Sirf "hey siri" wake-word suno
-                    val isFinal = wakeRec.acceptWaveForm(buf, read)
-                    val jsonStr = if (isFinal) wakeRec.result else wakeRec.partialResult
-                    val text = extractText(jsonStr, isFinal).lowercase().trim()
+                val isFinal = recognizer.acceptWaveForm(buf, read)
+                val jsonStr = if (isFinal) recognizer.result else recognizer.partialResult
+                val rawText = extractText(jsonStr, isFinal).lowercase().trim()
+                val text = rawText.replace("[unk]", "").trim()
 
+                if (curMode == 0) {
                     if (text.contains("hey siri") && (now - lastTriggerMs > 3000L)) {
                         lastTriggerMs = now
                         mode = 1
-                        wakeRec.reset()
+                        recognizer.reset()
                         onWakeWordDetected()
                     }
                 } else if (curMode == 2) {
-                    // MODE 2: User ki poori command suno
-                    val isFinal = cmdRec.acceptWaveForm(buf, read)
-                    if (isFinal) {
-                        val finalText = extractText(cmdRec.result, true).trim()
-                        val chosen = finalText.ifBlank { latestPartial }
-                        if (chosen.isNotBlank()) {
-                            mode = 1
-                            commandDeferred?.complete(chosen)
+                    if (isFinal && text.isNotEmpty() && !text.contains("hey siri")) {
+                        mode = 1
+                        commandDeferred?.complete(text)
+                    } else if (text.isNotEmpty() && !text.contains("hey siri")) {
+                        if (text != latestPartial) {
+                            latestPartial = text
+                            lastChangeMs = now
                         }
-                    } else {
-                        val p = extractText(cmdRec.partialResult, false).trim()
-                        if (p.isNotEmpty() && p != latestPartial) {
-                            latestPartial = p
-                            if (speechStartedMs == 0L) speechStartedMs = now
-                            lastPartialChangeMs = now
-                        }
-                        // Agar user ne bolna shuru kiya aur 1.3s se chup hai toh turant bhej do
-                        if (latestPartial.isNotEmpty() && (now - lastPartialChangeMs > 1300L)) {
-                            val chosen = latestPartial
+                        if (now - lastChangeMs > 1000L) {
                             mode = 1
-                            commandDeferred?.complete(chosen)
+                            commandDeferred?.complete(latestPartial)
                         }
                     }
                 }
@@ -238,8 +231,7 @@ class WakeWordEngine(
             } catch (_: Exception) {
             }
             recorder.release()
-            wakeRec.close()
-            cmdRec.close()
+            recognizer.close()
         }
     }
 
