@@ -44,6 +44,7 @@ class MaxActionExecutor(private val context: Context) {
         if (n.contains("setting")) return openSettings()
 
         val pkg = when {
+            n.contains("youtube studio") || n.contains("yt studio") -> "com.google.android.apps.youtube.creator"
             n.contains("youtube") -> "com.google.android.youtube"
             n.contains("whatsapp") -> "com.whatsapp"
             n.contains("instagram") -> "com.instagram.android"
@@ -82,7 +83,6 @@ class MaxActionExecutor(private val context: Context) {
 
     private fun playOnYouTube(query: String): String {
         if (query.isBlank()) return openApp("youtube")
-        // Accessibility service ko bolo ki YouTube khulte hi pehla video play kare
         MaxAccessibilityService.scheduleYouTubeAutoPlay()
         val intent = Intent(Intent.ACTION_SEARCH).apply {
             setPackage("com.google.android.youtube")
@@ -105,6 +105,9 @@ class MaxActionExecutor(private val context: Context) {
     }
 
     private fun searchOnGoogle(query: String): String {
+        if (query.isBlank()) {
+            return "Kya search karna hai Boss?"
+        }
         val intent = Intent(
             Intent.ACTION_VIEW,
             Uri.parse("https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8"))
@@ -116,13 +119,19 @@ class MaxActionExecutor(private val context: Context) {
     }
 
     /**
-     * Emoji aur special symbols hata kar clean naam banata hai (jaise "Mummy ❤️" -> "mummy")
+     * Emoji hata kar aur Hindi/Hinglish spelling variations ("mammy" -> "mummy") ko ek samaan banata hai
      */
-    private fun cleanNameForMatch(raw: String): String {
-        return raw.lowercase()
+    private fun normalizePhoneticName(raw: String): String {
+        var s = raw.lowercase()
             .replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+        s = s.replace("mammy", "mummy")
+            .replace("mami", "mummy")
+            .replace("मम्मी", "mummy")
+            .replace("पापा", "papa")
+            .replace("भैया", "bhaiya")
+        return s
     }
 
     private fun lookupPhoneNumber(nameOrNumber: String): String? {
@@ -133,7 +142,7 @@ class MaxActionExecutor(private val context: Context) {
             return null
         }
 
-        val targetClean = cleanNameForMatch(nameOrNumber)
+        val targetClean = normalizePhoneticName(nameOrNumber)
         if (targetClean.isEmpty()) return null
 
         val cursor = context.contentResolver.query(
@@ -154,12 +163,12 @@ class MaxActionExecutor(private val context: Context) {
             while (c.moveToNext()) {
                 val rawName = c.getString(nameIdx).orEmpty()
                 val num = c.getString(numIdx).orEmpty().trim()
-                val cleanContact = cleanNameForMatch(rawName)
+                val cleanContact = normalizePhoneticName(rawName)
 
                 if (cleanContact == targetClean) {
                     return num
                 }
-                if (cleanContact.contains(targetClean) || targetClean.contains(cleanContact)) {
+                if (cleanContact.isNotEmpty() && (cleanContact.contains(targetClean) || targetClean.contains(cleanContact))) {
                     bestMatchNumber = num
                 }
             }
