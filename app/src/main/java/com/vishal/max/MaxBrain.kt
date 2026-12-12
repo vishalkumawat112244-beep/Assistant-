@@ -5,10 +5,10 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
-import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -40,6 +40,12 @@ class MaxBrain(private val context: Context) {
     )
 
     private var currentTrack: AudioTrack? = null
+
+    private fun getGroqKey(): String {
+        val raw = BuildConfig.GROQ_API_KEY.trim()
+        // Agar galti se Gsk_ likha ho toh gsk_ kar dega
+        return if (raw.startsWith("Gsk_")) "gsk_" + raw.substring(4) else raw
+    }
 
     fun stopSpeaking() {
         try {
@@ -75,92 +81,115 @@ class MaxBrain(private val context: Context) {
         playPcm(pcm)
     }
 
-    suspend fun decideFromCapture(capture: CommandCapture, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
-        val lower = capture.matchedText.lowercase().trim()
-
-        // 1. Instant offline app/device shortcuts
-        if (lower.isNotEmpty()) {
-            if (lower.contains("youtube")) {
-                return@withContext BrainDecision(capture.matchedText, "open_app", "youtube", "", "ठीक है बॉस, यूट्यूब खोल रहा हूँ।")
-            }
-            if (lower.contains("whatsapp")) {
-                return@withContext BrainDecision(capture.matchedText, "open_app", "whatsapp", "", "ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।")
-            }
-            if (lower.contains("instagram")) {
-                return@withContext BrainDecision(capture.matchedText, "open_app", "instagram", "", "ठीक है बॉस, इंस्टाग्राम खोल रहा हूँ।")
-            }
-            if (lower.contains("camera")) {
-                return@withContext BrainDecision(capture.matchedText, "open_app", "camera", "", "ठीक है बॉस, कैमरा खोल रहा हूँ।")
-            }
-            if (lower.contains("settings")) {
-                return@withContext BrainDecision(capture.matchedText, "open_app", "settings", "", "ठीक है बॉस, सेटिंग्स खोल रहा हूँ।")
-            }
-            if (lower.contains("chrome") || lower.contains("google")) {
-                return@withContext BrainDecision(capture.matchedText, "open_app", "chrome", "", "ठीक है बॉस, क्रोम खोल रहा हूँ।")
-            }
-            if (lower.contains("flashlight") || lower.contains("torch")) {
-                val state = if (lower.contains("off")) "off" else "on"
-                val msg = if (state == "on") "ठीक है बॉस, फ्लैशलाइट चालू कर दी है।" else "ठीक है बॉस, फ्लैशलाइट बंद कर दी है।"
-                return@withContext BrainDecision(capture.matchedText, "torch", state, "", msg)
-            }
+    /**
+     * Step 1: Groq Whisper se Hindi + English mix audio ko exact text mein badle
+     * Step 2: Groq Llama 3.3 70B se action + Hindi jawab le
+     */
+    suspend fun thinkWithGroqAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
+        val apiKey = getGroqKey()
+        if (apiKey.isBlank()) {
+            return@withContext BrainDecision(
+                userSaid = "Groq Key Missing",
+                action = "chat",
+                target = "",
+                extra = "",
+                reply = "बॉस, गिटहब सीक्रेट्स में ग्रोक एपीआई की सेट नहीं है।"
+            )
         }
 
-        // 2. Baaki koi bhi Hindi/English sawal ya conversation -> Gemini 2.5 Flash Audio
-        val wav = capture.wavBytes ?: return@withContext BrainDecision("", "silent", "", "", "")
-        return@withContext askGeminiWithAudio(wav, memoryContext)
+        // 1. Speech-to-Text via Groq Whisper Large v3 Turbo (Hindi + English mix)
+        val transcript = transcribeWithGroqWhisper(apiKey, wavBytes)
+        if (transcript.startsWith("ERR_")) {
+            return@withContext BrainDecision(
+                userSaid = transcript,
+                action = "chat",
+                target = "",
+                extra = "",
+                reply = "बॉस, ग्रोक सर्वर से कनेक्ट करने में एरर आया है, कृपया की चेक करें।"
+            )
+        }
+        if (transcript.isBlank()) {
+            return@withContext BrainDecision("", "silent", "", "", "")
+        }
+
+        // 2. Understand Hindi + English command & decide action via Groq Llama 3.3 70B
+        return@withContext askGroqLlama(apiKey, transcript, memoryContext)
     }
 
-    private fun askGeminiWithAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision {
-        val apiKey = BuildConfig.GEMINI_API_KEY.trim()
-        if (apiKey.isBlank()) {
-            return BrainDecision("API Key Missing", "chat", "", "", "बॉस, जेमिनी एपीआई की सेट नहीं है।")
-        }
+    private fun transcribeWithGroqWhisper(apiKey: String, wavBytes: ByteArray): String {
+        val audioBody = wavBytes.toRequestBody("audio/wav".toMediaType())
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", "command.wav", audioBody)
+            .addFormDataPart("model", "whisper-large-v3-turbo")
+            .addFormDataPart(
+                "prompt",
+                "Indian user speaking Hindi and English mixed (Hinglish). Examples: Open YouTube, Open WhatsApp, Hello kya kar rahe ho, Aaj ka mausam kaisa hai, Flashlight on karo."
+            )
+            .build()
 
-        val b64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-        val inlineData = JSONObject().apply {
-            put("mime_type", "audio/wav")
-            put("data", b64Audio)
-        }
-        val audioPart = JSONObject().apply { put("inline_data", inlineData) }
+        val req = Request.Builder()
+            .url("https://api.groq.com/openai/v1/audio/transcriptions")
+            .addHeader("Authorization", "Bearer $apiKey")
+            .post(multipart)
+            .build()
 
-        val prompt = """
+        return try {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return "ERR_${resp.code}"
+                }
+                JSONObject(raw).optString("text", "").trim()
+            }
+        } catch (_: Exception) {
+            "ERR_NET"
+        }
+    }
+
+    private fun askGroqLlama(apiKey: String, spokenText: String, memoryContext: String): BrainDecision {
+        val systemPrompt = """
 $memoryContext
 
-Is audio mein user (Boss) ne jo kaha hai use dhyan se suno (chahe Hindi mein ho ya English mein, jaise "Hello kya kar rahe ho", "Aaj ka mausam", "YouTube par Arijit Singh ke gaane chalao", etc.) aur SIRF ek valid JSON object return karo (bina ```json markdown ke):
+Tum Max ho, ek smart Indian AI phone assistant jo Hindi aur English (Hinglish) dono samajhta hai.
+User ne jo kaha hai use samjho aur SIRF ek valid JSON object return karo (bina ```json markdown ke):
 {
-  "user_said": "user ne jo bola uska saaf text",
+  "user_said": "$spokenText",
   "action": "open_app | youtube_search | google_search | call | whatsapp | torch | settings | chat",
-  "target": "app ka naam, ya search query, ya phone number, ya on/off",
+  "target": "app ka naam (jaise youtube, whatsapp, instagram, camera, settings), ya search query, ya phone number, ya on/off",
   "extra": "agar whatsapp message ho toh yahan likho, warna khali chhodo",
   "reply": "Devanagari Hindi mein chhota (1-2 line) aur natural jawab, user ko बॉस bulao. English shabdon ko bhi Hindi Devanagari mein likho."
 }
+
+Examples:
+- "Open YouTube" / "YouTube kholo" -> {"user_said":"$spokenText","action":"open_app","target":"youtube","extra":"","reply":"ठीक है बॉस, यूट्यूब खोल रहा हूँ।"}
+- "Open WhatsApp" / "WhatsApp kholo" -> {"user_said":"$spokenText","action":"open_app","target":"whatsapp","extra":"","reply":"ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।"}
+- "YouTube par Arijit Singh ke gaane chalao" -> {"user_said":"$spokenText","action":"youtube_search","target":"Arijit Singh songs","extra":"","reply":"ठीक है बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ।"}
+- "Flashlight on karo" -> {"user_said":"$spokenText","action":"torch","target":"on","extra":"","reply":"ठीक है बॉस, फ्लैशलाइट चालू कर दी है।"}
+- "Hello kya kar rahe ho" -> {"user_said":"$spokenText","action":"chat","target":"","extra":"","reply":"नमस्ते बॉस, मैं आपकी मदद के लिए बिल्कुल तैयार हूँ। बताइए क्या करना है?"}
         """.trimIndent()
 
-        val textPart = JSONObject().apply { put("text", prompt) }
-        val parts = JSONArray().apply {
-            put(audioPart)
-            put(textPart)
-        }
-        val content = JSONObject().apply { put("parts", parts) }
-        val contents = JSONArray().apply { put(content) }
-
-        val sysPart = JSONObject().apply {
-            put(
-                "text",
-                "तुम मैक्स हो, एक दोस्ताना और स्मार्ट इंडियन एआई फोन असिस्टेंट। हमेशा वैलिड JSON में ही जवाब दो।"
-            )
-        }
-        val sysInst = JSONObject().apply { put("parts", JSONArray().put(sysPart)) }
-
-        val bodyJson = JSONObject().apply {
-            put("system_instruction", sysInst)
-            put("contents", contents)
+        val messages = JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", systemPrompt)
+            })
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", spokenText)
+            })
         }
 
-        val url = "[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey)"
+        val payload = JSONObject().apply {
+            put("model", "llama-3.3-70b-versatile")
+            put("messages", messages)
+            put("temperature", 0.3)
+        }
+
         val req = Request.Builder()
-            .url(url)
-            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+            .url("[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)")
+            .addHeader("Authorization", "Bearer $apiKey")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
         return try {
@@ -168,31 +197,29 @@ Is audio mein user (Boss) ne jo kaha hai use dhyan se suno (chahe Hindi mein ho 
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return BrainDecision(
-                        userSaid = "Gemini Error ${resp.code}",
+                        userSaid = spokenText,
                         action = "chat",
                         target = "",
-                        extra = raw.take(120),
-                        reply = "बॉस, जेमिनी एपीआई से एरर कोड ${resp.code} आया है, कृपया नई एपीआई की चेक करें।"
+                        extra = "Groq HTTP ${resp.code}",
+                        reply = "बॉस, ग्रोक एपीआई से एरर कोड ${resp.code} आया है।"
                     )
                 }
                 val root = JSONObject(raw)
-                val rawText = root.optJSONArray("candidates")
+                val content = root.optJSONArray("choices")
                     ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text", "")
+                    ?.optJSONObject("message")
+                    ?.optString("content", "")
                     .orEmpty()
                     .trim()
 
-                parseDecision(rawText)
+                parseDecision(spokenText, content)
             }
         } catch (e: Exception) {
-            BrainDecision("Network Error", "chat", "", e.message.orEmpty(), "बॉस, इंटरनेट कनेक्शन चेक करें।")
+            BrainDecision(spokenText, "chat", "", e.message.orEmpty(), "बॉस, इंटरनेट कनेक्शन चेक करें।")
         }
     }
 
-    private fun parseDecision(rawText: String): BrainDecision {
+    private fun parseDecision(spokenText: String, rawText: String): BrainDecision {
         val cleaned = rawText
             .removePrefix("```json")
             .removePrefix("```")
@@ -204,14 +231,14 @@ Is audio mein user (Boss) ne jo kaha hai use dhyan se suno (chahe Hindi mein ho 
             val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
             val obj = JSONObject(jsonStr)
             BrainDecision(
-                userSaid = obj.optString("user_said", "Voice command").ifBlank { "Voice command" },
+                userSaid = obj.optString("user_said", spokenText).ifBlank { spokenText },
                 action = obj.optString("action", "chat"),
                 target = obj.optString("target", ""),
                 extra = obj.optString("extra", ""),
                 reply = obj.optString("reply", "ठीक है बॉस।")
             )
         } catch (_: Exception) {
-            BrainDecision("Voice command", "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
+            BrainDecision(spokenText, "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
         }
     }
 
