@@ -107,7 +107,100 @@ class MaxBrain(private val context: Context) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
+        // Fast local shortcut for simple direct app commands
+        val fast = tryFastLocalCommand(transcript)
+        if (fast != null) {
+            return@withContext fast
+        }
+
         return@withContext askGroqLlama(apiKey, transcript, memoryContext)
+    }
+
+    private fun tryFastLocalCommand(spokenText: String): BrainDecision? {
+        val lower = spokenText.lowercase().trim()
+        val hasOpenWord = lower.contains("open") || lower.contains("kholo") || lower.contains("khol") || lower.contains("chalu")
+        if (!hasOpenWord && !lower.contains("flashlight") && !lower.contains("torch")) {
+            return null
+        }
+        if (lower.contains("youtube") && !lower.contains("search") && !lower.contains("par") && !lower.contains("pe") && !lower.contains("song") && !lower.contains("gaana")) {
+            return BrainDecision(spokenText, "open_app", "youtube", "", "ठीक है बॉस, यूट्यूब खोल रहा हूँ।")
+        }
+        if (lower.contains("whatsapp") && !lower.contains("message") && !lower.contains("bhejo")) {
+            return BrainDecision(spokenText, "open_app", "whatsapp", "", "ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।")
+        }
+        if (lower.contains("instagram")) {
+            return BrainDecision(spokenText, "open_app", "instagram", "", "ठीक है बॉस, इंस्टाग्राम खोल रहा हूँ।")
+        }
+        if (lower.contains("camera")) {
+            return BrainDecision(spokenText, "open_app", "camera", "", "ठीक है बॉस, कैमरा खोल रहा हूँ।")
+        }
+        if (lower.contains("flashlight") || lower.contains("torch")) {
+            val off = lower.contains("off") || lower.contains("band")
+            return if (off) {
+                BrainDecision(spokenText, "torch", "off", "", "ठीक है बॉस, फ्लैशलाइट बंद कर दी है।")
+            } else {
+                BrainDecision(spokenText, "torch", "on", "", "ठीक है बॉस, फ्लैशलाइट चालू कर दी है।")
+            }
+        }
+        return null
+    }
+
+    private fun fetchAvailableGroqChatModels(apiKey: String): List<String> {
+        val modelsUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("models")
+            .build()
+
+        val req = Request.Builder()
+            .url(modelsUrl)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .get()
+            .build()
+
+        val result = mutableListOf<String>()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    val data = JSONObject(raw).optJSONArray("data")
+                    if (data != null) {
+                        for (i in 0 until data.length()) {
+                            val id = data.optJSONObject(i)?.optString("id", "").orEmpty()
+                            if (id.isNotBlank() &&
+                                !id.contains("whisper", ignoreCase = true) &&
+                                !id.contains("tts", ignoreCase = true) &&
+                                !id.contains("guard", ignoreCase = true)
+                            ) {
+                                result.add(id)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        // Preferred models first, then any discovered live models
+        val preferred = listOf(
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b"
+        )
+        val ordered = mutableListOf<String>()
+        for (p in preferred) {
+            if (result.contains(p)) ordered.add(p)
+        }
+        for (r in result) {
+            if (!ordered.contains(r)) ordered.add(r)
+        }
+        if (ordered.isEmpty()) {
+            ordered.addAll(preferred)
+        }
+        return ordered
     }
 
     private fun transcribeWithGroqWhisper(apiKey: String, wavBytes: ByteArray): String {
@@ -151,7 +244,7 @@ class MaxBrain(private val context: Context) {
     }
 
     private fun askGroqLlama(apiKey: String, spokenText: String, memoryContext: String): BrainDecision {
-        val models = listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+        val models = fetchAvailableGroqChatModels(apiKey)
         var lastCode = 0
         var lastErr = ""
 
@@ -170,9 +263,7 @@ User ne jo kaha hai use samjho aur SIRF ek valid JSON object return karo (bina `
 
 Examples:
 - "Open YouTube" / "YouTube kholo" -> {"user_said":"$spokenText","action":"open_app","target":"youtube","extra":"","reply":"ठीक है बॉस, यूट्यूब खोल रहा हूँ।"}
-- "Open WhatsApp" / "WhatsApp kholo" -> {"user_said":"$spokenText","action":"open_app","target":"whatsapp","extra":"","reply":"ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।"}
 - "YouTube par Arijit Singh ke gaane chalao" -> {"user_said":"$spokenText","action":"youtube_search","target":"Arijit Singh songs","extra":"","reply":"ठीक है बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ।"}
-- "Flashlight on karo" -> {"user_said":"$spokenText","action":"torch","target":"on","extra":"","reply":"ठीक है बॉस, फ्लैशलाइट चालू कर दी है।"}
 - "Hello kya kar rahe ho" -> {"user_said":"$spokenText","action":"chat","target":"","extra":"","reply":"नमस्ते बॉस, मैं आपकी मदद के लिए बिल्कुल तैयार हूँ। बताइए क्या करना है?"}
         """.trimIndent()
 
@@ -185,7 +276,7 @@ Examples:
             .addPathSegment("completions")
             .build()
 
-        for (modelName in models) {
+        for (modelName in models.take(4)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -214,7 +305,7 @@ Examples:
                     val raw = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         lastCode = resp.code
-                        lastErr = raw.take(120)
+                        lastErr = "$modelName ->${raw.take(100)}"
                     } else {
                         val root = JSONObject(raw)
                         val content = root.optJSONArray("choices")
@@ -236,7 +327,7 @@ Examples:
             action = "chat",
             target = "",
             extra = "HTTP $lastCode:$lastErr",
-            reply = "बॉस, ग्रोक एपीआई से एरर कोड $lastCode आया है।"
+            reply = "बॉस, ग्रोक मॉडल एरर $lastCode:$lastErr"
         )
     }
 
@@ -330,7 +421,7 @@ Examples:
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .setContentType(AudioFormat.CONTENT_TYPE_SPEECH)
             .build()
 
         val format = AudioFormat.Builder()
