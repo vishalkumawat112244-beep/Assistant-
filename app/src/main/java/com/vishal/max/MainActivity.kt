@@ -278,7 +278,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SettingsTab() {
-        val geminiOk = BuildConfig.GEMINI_API_KEY.trim().isNotEmpty()
+        val groqOk = BuildConfig.GROQ_API_KEY.trim().isNotEmpty()
         val cartesiaOk = BuildConfig.CARTESIA_API_KEY.trim().isNotEmpty()
         val lastStatus = MaxService.lastDebugStatus.value
 
@@ -299,8 +299,8 @@ class MainActivity : ComponentActivity() {
                     .padding(14.dp)
             ) {
                 Label(
-                    "Gemini API Key: ${if (geminiOk) "Connected (${BuildConfig.GEMINI_API_KEY.take(6)}...)" else "MISSING!"}",
-                    if (geminiOk) Color(0xFF2EE6A6) else Color(0xFFFF8A80),
+                    "Groq Whisper + Llama: ${if (groqOk) "Connected (${BuildConfig.GROQ_API_KEY.take(8)}...)" else "MISSING!"}",
+                    if (groqOk) Color(0xFF2EE6A6) else Color(0xFFFF8A80),
                     14,
                     true
                 )
@@ -321,11 +321,11 @@ class MainActivity : ComponentActivity() {
     private fun FeaturesTab() {
         val commands = listOf(
             "\"Hey Siri\" -> Max ko jagane ke liye",
-            "\"Open YouTube\" -> YouTube kholne ke liye",
-            "\"Open WhatsApp\" -> WhatsApp kholne ke liye",
-            "\"Open Instagram / Camera\" -> App kholne ke liye",
+            "\"Open YouTube / YouTube kholo\" -> YouTube kholne ke liye",
+            "\"Open WhatsApp / WhatsApp kholo\" -> WhatsApp kholne ke liye",
+            "\"YouTube par Arijit Singh ke gaane chalao\" -> Seedha search & play",
             "\"Flashlight on / off\" -> Torch chalane ke liye",
-            "\"Hello kya kar rahe ho / koi bhi sawal\" -> Gemini AI se jawab"
+            "\"Hello kya kar rahe ho / koi bhi Hindi-English sawal\" -> Groq AI se jawab"
         )
         Column(
             Modifier
@@ -333,7 +333,7 @@ class MainActivity : ComponentActivity() {
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp)
         ) {
-            Label("Max Voice Commands", Color.White, 20, true)
+            Label("Max Voice Commands (Hindi + English)", Color.White, 20, true)
             Spacer(Modifier.height(16.dp))
             for (cmd in commands) {
                 Column(
@@ -419,7 +419,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + Single-Mic Vosk + Offline/Gemini Audio + Tasks
+//  Foreground Service + Vosk Wake-Word + Groq Whisper/Llama + Cartesia
 // =====================================================================
 
 class MaxService : Service() {
@@ -682,23 +682,23 @@ class MaxService : Service() {
                 // 2. Greeting bole
                 brain.speakGreeting()
 
-                // 3. Usi chalte hue Vosk mic se command + audio sune
+                // 3. Silent audio recording (Hindi + English mix)
                 updateNotif("Max sun raha hai... boliye Boss")
-                val capture = wakeEngine.listenCommandWithAudio(7500L)
+                val wavBytes = wakeEngine.recordCommandAudio(8500L)
 
-                if (capture.matchedText.isBlank() && capture.wavBytes == null) {
+                if (wavBytes == null) {
                     lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
                     updateNotif("Kuchh sunai nahi diya Boss")
                     return@launch
                 }
 
-                // 4. Bubble Purple + Offline shortcut ya Gemini Audio se decision le
+                // 4. Bubble Purple + Groq Whisper & Llama se decision le
                 bubble?.background = circle(0xFF6A1B9A.toInt())
-                lastDebugStatus.value = "Processing..."
+                lastDebugStatus.value = "Groq soch raha hai..."
                 updateNotif("Max soch raha hai...")
 
                 val pastContext = memory.buildPromptContext()
-                val decision = brain.decideFromCapture(capture, pastContext)
+                val decision = brain.thinkWithGroqAudio(wavBytes, pastContext)
 
                 if (decision.action == "silent" || decision.reply.isBlank()) {
                     return@launch
