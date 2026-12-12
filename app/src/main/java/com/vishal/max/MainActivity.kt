@@ -325,7 +325,7 @@ class MainActivity : ComponentActivity() {
             "\"Open WhatsApp\" -> WhatsApp kholne ke liye",
             "\"Open Instagram / Camera\" -> App kholne ke liye",
             "\"Flashlight on / off\" -> Torch chalane ke liye",
-            "\"Aaj ka mausam / koi bhi sawal\" -> Gemini AI se jawab"
+            "\"Hello kya kar rahe ho / koi bhi sawal\" -> Gemini AI se jawab"
         )
         Column(
             Modifier
@@ -419,7 +419,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + Single-Mic Vosk + Offline/Gemini Brain + Tasks
+//  Foreground Service + Single-Mic Vosk + Offline/Gemini Audio + Tasks
 // =====================================================================
 
 class MaxService : Service() {
@@ -682,23 +682,27 @@ class MaxService : Service() {
                 // 2. Greeting bole
                 brain.speakGreeting()
 
-                // 3. Usi chalte hue Vosk mic se command sune (bina mic restart kiye, bina beep ke)
+                // 3. Usi chalte hue Vosk mic se command + audio sune
                 updateNotif("Max sun raha hai... boliye Boss")
-                val spoken = wakeEngine.listenCommand(7500L)
+                val capture = wakeEngine.listenCommandWithAudio(7500L)
 
-                if (spoken.isBlank()) {
+                if (capture.matchedText.isBlank() && capture.wavBytes == null) {
                     lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
                     updateNotif("Kuchh sunai nahi diya Boss")
                     return@launch
                 }
 
-                // 4. Bubble Purple + Offline shortcut ya Gemini se decision le
+                // 4. Bubble Purple + Offline shortcut ya Gemini Audio se decision le
                 bubble?.background = circle(0xFF6A1B9A.toInt())
-                lastDebugStatus.value = "Suna: $spoken"
-                updateNotif("Suna: $spoken")
+                lastDebugStatus.value = "Processing..."
+                updateNotif("Max soch raha hai...")
 
                 val pastContext = memory.buildPromptContext()
-                val decision = brain.decideFromText(spoken, pastContext)
+                val decision = brain.decideFromCapture(capture, pastContext)
+
+                if (decision.action == "silent" || decision.reply.isBlank()) {
+                    return@launch
+                }
 
                 // 5. Real task execute kare (YouTube, WhatsApp, Flashlight, Search, etc.)
                 val actionResult = withContext(Dispatchers.Main) {
@@ -715,7 +719,7 @@ class MaxService : Service() {
                 } catch (_: Exception) {
                 }
 
-                lastDebugStatus.value = "Suna: $spoken | Action: $actionResult"
+                lastDebugStatus.value = "Suna: ${decision.userSaid} | Action: $actionResult"
                 updateNotif("Max: ${decision.reply}")
 
                 // 7. Cartesia ki saaf Hindi awaaz mein jawab bole
