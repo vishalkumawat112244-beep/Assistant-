@@ -43,7 +43,6 @@ class MaxBrain(private val context: Context) {
 
     private fun getGroqKey(): String {
         val raw = BuildConfig.GROQ_API_KEY.trim()
-        // Agar galti se Gsk_ likha ho toh gsk_ kar dega
         return if (raw.startsWith("Gsk_")) "gsk_" + raw.substring(4) else raw
     }
 
@@ -81,10 +80,6 @@ class MaxBrain(private val context: Context) {
         playPcm(pcm)
     }
 
-    /**
-     * Step 1: Groq Whisper se Hindi + English mix audio ko exact text mein badle
-     * Step 2: Groq Llama 3.3 70B se action + Hindi jawab le
-     */
     suspend fun thinkWithGroqAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) {
@@ -97,7 +92,6 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 1. Speech-to-Text via Groq Whisper Large v3 Turbo (Hindi + English mix)
         val transcript = transcribeWithGroqWhisper(apiKey, wavBytes)
         if (transcript.startsWith("ERR_")) {
             return@withContext BrainDecision(
@@ -105,14 +99,13 @@ class MaxBrain(private val context: Context) {
                 action = "chat",
                 target = "",
                 extra = "",
-                reply = "बॉस, ग्रोक सर्वर से कनेक्ट करने में एरर आया है, कृपया की चेक करें।"
+                reply = "बॉस, ग्रोक सर्वर से कनेक्ट करने में एरर आया है।"
             )
         }
         if (transcript.isBlank()) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
-        // 2. Understand Hindi + English command & decide action via Groq Llama 3.3 70B
         return@withContext askGroqLlama(apiKey, transcript, memoryContext)
     }
 
@@ -128,8 +121,9 @@ class MaxBrain(private val context: Context) {
             )
             .build()
 
+        val whisperUrl = "https://api.groq.com/openai/v1/audio/transcriptions"
         val req = Request.Builder()
-            .url("https://api.groq.com/openai/v1/audio/transcriptions")
+            .url(whisperUrl)
             .addHeader("Authorization", "Bearer $apiKey")
             .post(multipart)
             .build()
@@ -186,8 +180,9 @@ Examples:
             put("temperature", 0.3)
         }
 
+        val chatUrl = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
         val req = Request.Builder()
-            .url("[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)")
+            .url(chatUrl)
             .addHeader("Authorization", "Bearer $apiKey")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
@@ -273,8 +268,9 @@ Examples:
             put("language", "hi")
         }
 
+        val ttsUrl = "https://api.cartesia.ai/tts/bytes"
         val req = Request.Builder()
-            .url("https://api.cartesia.ai/tts/bytes")
+            .url(ttsUrl)
             .addHeader("X-API-Key", apiKey)
             .addHeader("Cartesia-Version", "2024-11-13")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
