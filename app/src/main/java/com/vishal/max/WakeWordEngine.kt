@@ -32,6 +32,9 @@ class WakeWordEngine(
     @Volatile
     private var ignoreUntilMs = 0L
 
+    @Volatile
+    private var activeRecorder: AudioRecord? = null
+
     fun start() {
         if (listenJob?.isActive == true) return
         listenJob = scope.launch {
@@ -42,17 +45,27 @@ class WakeWordEngine(
 
     fun pause() {
         paused = true
+        try {
+            activeRecorder?.stop()
+        } catch (_: Exception) {
+        }
     }
 
     fun resume() {
-        // Speaker ki bachi hui awaaz (echo) ko ignore karne ke liye 700ms buffer
         ignoreUntilMs = System.currentTimeMillis() + 700L
         paused = false
     }
 
     fun stop() {
+        paused = true
         listenJob?.cancel()
         listenJob = null
+        try {
+            activeRecorder?.stop()
+            activeRecorder?.release()
+        } catch (_: Exception) {
+        }
+        activeRecorder = null
         try {
             model?.close()
         } catch (_: Exception) {
@@ -103,7 +116,6 @@ class WakeWordEngine(
         )
         if (minBuf <= 0) return
 
-        // Sirf exact "hey siri" wake-word (akele "siri" par trigger nahi hoga)
         val grammar = "[\"hey siri\", \"[unk]\"]"
         val recognizer = try {
             Recognizer(voskModel, sampleRate.toFloat(), grammar)
@@ -111,71 +123,65 @@ class WakeWordEngine(
             return
         }
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recognizer.close()
-            recorder.release()
-            return
-        }
-
         val buf = ShortArray(minBuf / 2)
         var lastTriggerMs = 0L
 
         try {
-            recorder.startRecording()
             while (scope.isActive) {
                 if (paused) {
+                    delay(120L)
+                    continue
+                }
+
+                val recorder = AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2
+                )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    recorder.release()
+                    delay(300L)
+                    continue
+                }
+
+                activeRecorder = recorder
+                recognizer.reset()
+
+                try {
+                    recorder.startRecording()
+                    while (scope.isActive && !paused) {
+                        val read = recorder.read(buf, 0, buf.size)
+                        if (read > 0) {
+                            val now = System.currentTimeMillis()
+                            if (now < ignoreUntilMs) continue
+
+                            val isFinal = recognizer.acceptWaveForm(buf, read)
+                            val jsonStr = if (isFinal) recognizer.result else recognizer.partialResult
+                            val text = extractText(jsonStr, isFinal)
+
+                            if (matchesHeySiri(text) && (now - lastTriggerMs > 3000L)) {
+                                lastTriggerMs = now
+                                paused = true
+                                onWakeWordDetected()
+                                break
+                            }
+                        } else if (read < 0) {
+                            break
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
                     try {
                         recorder.stop()
                     } catch (_: Exception) {
                     }
-                    while (scope.isActive && paused) {
-                        delay(120L)
-                    }
-                    if (!scope.isActive) break
-                    recognizer.reset()
-                    try {
-                        recorder.startRecording()
-                    } catch (_: Exception) {
-                    }
-                    continue
-                }
-
-                val read = recorder.read(buf, 0, buf.size)
-                if (read > 0) {
-                    val now = System.currentTimeMillis()
-                    if (now < ignoreUntilMs) {
-                        continue
-                    }
-
-                    val isFinal = recognizer.acceptWaveForm(buf, read)
-                    val jsonStr = if (isFinal) recognizer.result else recognizer.partialResult
-                    val text = extractText(jsonStr, isFinal)
-
-                    if (matchesHeySiri(text)) {
-                        if (now - lastTriggerMs > 3000L) {
-                            lastTriggerMs = now
-                            paused = true
-                            recognizer.reset()
-                            onWakeWordDetected()
-                        }
-                    }
+                    recorder.release()
+                    activeRecorder = null
                 }
             }
-        } catch (_: Exception) {
         } finally {
-            try {
-                recorder.stop()
-            } catch (_: Exception) {
-            }
-            recorder.release()
             recognizer.close()
         }
     }
