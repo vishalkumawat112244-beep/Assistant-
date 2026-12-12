@@ -2,69 +2,50 @@ package com.vishal.max
 
 import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
-import android.graphics.Matrix
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
-import android.graphics.SweepGradient
+import android.graphics.Shader
 import android.view.View
 import android.view.animation.LinearInterpolator
+import kotlin.math.cos
+import kotlin.math.sin
 
 class EdgeGlowView(context: Context) : View(context) {
 
-    private val density = resources.displayMetrics.density
-    private val strokePx = 10f * density
-    private val blurPx = 18f * density
-    private val cornerRadius = 36f * density
+    @Volatile
+    var isThinking: Boolean = false
 
-    // Orange -> Red-Pink -> Magenta -> Purple -> Cyan Blue -> Orange (smooth loop)
-    private val colors = intArrayOf(
-        0xFFFF6D00.toInt(), // Orange (top-left)
-        0xFFFF1744.toInt(), // Red-Pink (top-right)
-        0xFFD500F9.toInt(), // Purple-Magenta (right)
-        0xFF00B0FF.toInt(), // Cyan Blue (bottom)
-        0xFF651FFF.toInt(), // Deep Violet (left)
-        0xFFFF6D00.toInt()  // Back to Orange
-    )
+    private var phase = 0f
 
-    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = strokePx * 1.8f
-        maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xE6080B14.toInt()
     }
 
-    private val crispPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = strokePx * 0.75f
-        maskFilter = BlurMaskFilter(4f * density, BlurMaskFilter.Blur.NORMAL)
     }
 
-    private val rect = RectF()
-    private val matrix = Matrix()
-    private var gradient: SweepGradient? = null
-    private var angle = 0f
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
 
-    private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
-        duration = 3200L
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0xFFFFFFFF.toInt()
+    }
+
+    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 1600L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener {
-            angle = it.animatedValue as Float
+            phase = it.animatedValue as Float
             invalidate()
-        }
-    }
-
-    init {
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
-    }
-
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0 && h > 0) {
-            gradient = SweepGradient(w / 2f, h / 2f, colors, null)
-            val inset = strokePx * 0.6f
-            rect.set(inset, inset, w - inset, h - inset)
         }
     }
 
@@ -79,13 +60,73 @@ class EdgeGlowView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val g = gradient ?: return
-        matrix.setRotate(angle, width / 2f, height / 2f)
-        g.setLocalMatrix(matrix)
-        glowPaint.shader = g
-        crispPaint.shader = g
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        if (w <= 0f) return
 
-        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, glowPaint)
-        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, crispPaint)
+        val d = resources.displayMetrics.density
+        val pillW = 148f * d
+        val pillH = 68f * d
+        val topY = 10f * d
+        val leftX = (w - pillW) / 2f
+        val rect = RectF(leftX, topY, leftX + pillW, topY + pillH)
+        val radius = pillH / 2f
+
+        // 1. Dark translucent glass capsule (Dynamic Island style)
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+        // 2. Clip inside capsule for plasma wave / spinner
+        canvas.save()
+        val clipPath = Path().apply {
+            addRoundRect(rect, radius, radius, Path.Direction.CW)
+        }
+        canvas.clipPath(clipPath)
+
+        if (!isThinking) {
+            // Video 2 jaisi multi-color glowing plasma wave
+            val cx = rect.centerX() + sin(phase * Math.PI * 2).toFloat() * (18f * d)
+            val cy = rect.centerY() - (4f * d)
+            val glowRadius = pillW * 0.55f
+
+            val colors = intArrayOf(
+                0xFFFFFFFF.toInt(),
+                0xFFFF5252.toInt(),
+                0xFF40C4FF.toInt(),
+                0xFF7C4DFF.toInt(),
+                0x00000000
+            )
+            val stops = floatArrayOf(0f, 0.25f, 0.55f, 0.8f, 1f)
+            wavePaint.shader = RadialGradient(cx, cy, glowRadius, colors, stops, Shader.TileMode.CLAMP)
+            canvas.drawOval(
+                RectF(rect.left - 10f * d, rect.top + 8f * d, rect.right + 10f * d, rect.bottom + 14f * d),
+                wavePaint
+            )
+        } else {
+            // Thinking state: Video 2 ke end jaisa rotating white dot spinner
+            val cx = rect.left + 36f * d
+            val cy = rect.centerY()
+            val orbitR = 10f * d
+            val dotCount = 8
+            for (i in 0 until dotCount) {
+                val angle = (i.toDouble() / dotCount) * Math.PI * 2.0
+                val dx = cx + (cos(angle) * orbitR).toFloat()
+                val dy = cy + (sin(angle) * orbitR).toFloat()
+                val diff = ((i - (phase * dotCount).toInt()) + dotCount) % dotCount
+                dotPaint.alpha = (255 - diff * 26).coerceIn(45, 255)
+                val dotR = if (diff == 0) 2.6f * d else 1.9f * d
+                canvas.drawCircle(dx, dy, dotR, dotPaint)
+            }
+        }
+        canvas.restore()
+
+        // 3. Glass rim highlight border
+        borderPaint.strokeWidth = 2f * d
+        borderPaint.shader = LinearGradient(
+            rect.left, rect.top, rect.right, rect.bottom,
+            intArrayOf(0xAAFFFFFF.toInt(), 0x4480D8FF.toInt(), 0xAAFFFFFF.toInt()),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rect, radius, radius, borderPaint)
     }
 }
