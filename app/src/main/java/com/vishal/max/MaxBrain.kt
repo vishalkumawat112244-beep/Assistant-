@@ -1,17 +1,11 @@
 package com.vishal.max
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
 import android.media.AudioTrack
-import android.media.MediaRecorder
-import android.util.Base64
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,12 +13,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
-import kotlin.math.sqrt
 
 data class BrainDecision(
     val userSaid: String,
@@ -84,111 +74,33 @@ class MaxBrain(private val context: Context) {
         playPcm(pcm)
     }
 
-    @SuppressLint("MissingPermission")
-    suspend fun recordCommandWavSilent(): ByteArray? = withContext(Dispatchers.IO) {
-        // Wake-word AudioRecord ko poori tarah release hone ke liye 450ms pause
-        delay(450L)
+    suspend fun decideFromText(spokenText: String, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
+        val lower = spokenText.lowercase().trim()
 
-        val sampleRate = 16000
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        if (minBuf <= 0) return@withContext null
-
-        val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.DEFAULT
-        )
-
-        var recorder: AudioRecord? = null
-        for (attempt in 1..3) {
-            for (src in sources) {
-                val r = AudioRecord(
-                    src,
-                    sampleRate,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf * 2
-                )
-                if (r.state == AudioRecord.STATE_INITIALIZED) {
-                    recorder = r
-                    break
-                } else {
-                    r.release()
-                }
-            }
-            if (recorder != null) break
-            delay(250L)
+        // 1. Instant local shortcut (bina internet/API wait ke turant kaam karega)
+        if (lower.contains("youtube") && (lower.contains("open") || lower.contains("kholo") || lower == "youtube")) {
+            return@withContext BrainDecision(spokenText, "open_app", "youtube", "", "ठीक है बॉस, यूट्यूब खोल रहा हूँ।")
+        }
+        if (lower.contains("whatsapp") && (lower.contains("open") || lower.contains("kholo") || lower == "whatsapp")) {
+            return@withContext BrainDecision(spokenText, "open_app", "whatsapp", "", "ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।")
+        }
+        if (lower.contains("instagram") && (lower.contains("open") || lower.contains("kholo") || lower == "instagram")) {
+            return@withContext BrainDecision(spokenText, "open_app", "instagram", "", "ठीक है बॉस, इंस्टाग्राम खोल रहा हूँ।")
+        }
+        if (lower.contains("camera") && (lower.contains("open") || lower.contains("kholo") || lower == "camera")) {
+            return@withContext BrainDecision(spokenText, "open_app", "camera", "", "ठीक है बॉस, कैमरा खोल रहा हूँ।")
+        }
+        if (lower.contains("flashlight") || lower.contains("torch")) {
+            val state = if (lower.contains("off") || lower.contains("band")) "off" else "on"
+            val msg = if (state == "on") "ठीक है बॉस, फ्लैशलाइट चालू कर दी है।" else "ठीक है बॉस, फ्लैशलाइट बंद कर दी है।"
+            return@withContext BrainDecision(spokenText, "torch", state, "", msg)
         }
 
-        val activeRec = recorder ?: return@withContext null
-
-        val pcmOut = ByteArrayOutputStream()
-        val buf = ShortArray(minBuf / 2)
-        var speechDetected = false
-        var silenceMs = 0L
-        var totalMs = 0L
-        val minRecordMs = 3000L
-        val maxTotalMs = 8500L
-        val stopAfterSilenceMs = 1100L
-
-        try {
-            activeRec.startRecording()
-            while (isActive && totalMs < maxTotalMs) {
-                val read = activeRec.read(buf, 0, buf.size)
-                if (read > 0) {
-                    val chunkMs = (read * 1000L) / sampleRate
-                    totalMs += chunkMs
-
-                    var sumSq = 0.0
-                    val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
-                    for (i in 0 until read) {
-                        val s = buf[i]
-                        sumSq += s.toDouble() * s.toDouble()
-                        byteBuf.putShort(s)
-                    }
-                    pcmOut.write(byteBuf.array())
-
-                    val rms = sqrt(sumSq / read)
-                    if (rms > 150.0) {
-                        speechDetected = true
-                        silenceMs = 0L
-                    } else {
-                        silenceMs += chunkMs
-                    }
-
-                    if (totalMs >= minRecordMs && speechDetected && silenceMs >= stopAfterSilenceMs) {
-                        break
-                    }
-                    if (totalMs >= 4200L && !speechDetected) {
-                        break
-                    }
-                } else if (read < 0) {
-                    break
-                }
-            }
-        } catch (_: Exception) {
-        } finally {
-            try {
-                activeRec.stop()
-            } catch (_: Exception) {
-            }
-            activeRec.release()
-        }
-
-        val pcmBytes = pcmOut.toByteArray()
-        if (pcmBytes.size < 3200) return@withContext null
-        return@withContext pcmToWav(pcmBytes, sampleRate)
-    }
-
-    suspend fun thinkWithAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
+        // 2. Baaki saare sawalon aur complex commands ke liye Gemini 2.5 Flash
         val apiKey = BuildConfig.GEMINI_API_KEY.trim()
         if (apiKey.isBlank()) {
             return@withContext BrainDecision(
-                userSaid = "API Key Missing",
+                userSaid = spokenText,
                 action = "chat",
                 target = "",
                 extra = "",
@@ -196,46 +108,31 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        val b64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-
-        val inlineData = JSONObject().apply {
-            put("mime_type", "audio/wav")
-            put("data", b64Audio)
-        }
-        val audioPart = JSONObject().apply { put("inline_data", inlineData) }
-
-        val instruction = """
+        val prompt = """
 $memoryContext
 
-Is audio mein user (Boss) ne jo kaha hai use dhyan se suno aur SIRF ek valid JSON object return karo (bina ```json markdown ke).
-JSON format:
+User ne kaha hai: "$spokenText"
+
+Is command ya sawal ko samjho (note: speech-to-text English phonemes mein Hindi shabd bhi likh sakta hai, jaise "tum kya kar sakti ho" ya "aaj ka mausam").
+SIRF ek valid JSON object return karo (bina ```json markdown ke):
 {
-  "user_said": "user ne jo bola uska saaf text",
+  "user_said": "$spokenText",
   "action": "open_app | youtube_search | google_search | call | whatsapp | torch | settings | chat",
-  "target": "app ka naam (jaise youtube, whatsapp, instagram, camera), ya search query, ya phone number, ya on/off",
+  "target": "app ka naam, ya search query, ya phone number, ya on/off",
   "extra": "agar whatsapp message ho toh yahan likho, warna khali chhodo",
   "reply": "Devanagari Hindi mein chhota (1-2 line) aur natural jawab, user ko बॉस bulao. English shabdon ko bhi Hindi Devanagari mein likho."
 }
-
-Examples:
-- "Open WhatsApp" / "WhatsApp kholo" -> {"user_said":"Open WhatsApp","action":"open_app","target":"whatsapp","extra":"","reply":"ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।"}
-- "Open YouTube" / "YouTube kholo" -> {"user_said":"Open YouTube","action":"open_app","target":"youtube","extra":"","reply":"ठीक है बॉस, यूट्यूब खोल रहा हूँ।"}
-- "YouTube par Arijit Singh ke gaane chalao" -> {"user_said":"YouTube par Arijit Singh ke gaane chalao","action":"youtube_search","target":"Arijit Singh songs","extra":"","reply":"ठीक है बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ।"}
-- "Tum kya kar sakti ho" -> {"user_said":"Tum kya kar sakti ho","action":"chat","target":"","extra":"","reply":"बॉस, मैं आपके लिए ऐप्स खोल सकती हूँ, यूट्यूब पर गाने चला सकती हूँ, सर्च कर सकती हूँ और आपके हर सवाल का जवाब दे सकती हूँ।"}
         """.trimIndent()
 
-        val textPart = JSONObject().apply { put("text", instruction) }
-        val parts = JSONArray().apply {
-            put(audioPart)
-            put(textPart)
-        }
+        val textPart = JSONObject().apply { put("text", prompt) }
+        val parts = JSONArray().apply { put(textPart) }
         val content = JSONObject().apply { put("parts", parts) }
         val contents = JSONArray().apply { put(content) }
 
         val sysPart = JSONObject().apply {
             put(
                 "text",
-                "तुम मैक्स हो, एक स्मार्ट इंडियन एआई फोन असिस्टेंट। हमेशा वैलिड JSON में ही जवाब दो।"
+                "तुम मैक्स हो, एक स्मार्ट इंडियन एआई फोन असिस्टेंट जिसके पास मेमोरी है और जो फोन के ऐप्स चला सकता है। हमेशा वैलिड JSON में ही जवाब दो।"
             )
         }
         val sysInst = JSONObject().apply { put("parts", JSONArray().put(sysPart)) }
@@ -255,13 +152,12 @@ Examples:
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    val code = resp.code
                     return@withContext BrainDecision(
-                        userSaid = "Gemini Error $code",
+                        userSaid = spokenText,
                         action = "chat",
                         target = "",
-                        extra = raw.take(120),
-                        reply = "बॉस, जेमिनी एपीआई से एरर कोड $code आया है।"
+                        extra = "HTTP ${resp.code}",
+                        reply = "बॉस, जेमिनी सर्वर से एरर कोड ${resp.code} आया है।"
                     )
                 }
                 val root = JSONObject(raw)
@@ -274,20 +170,20 @@ Examples:
                     .orEmpty()
                     .trim()
 
-                return@withContext parseDecision(rawText)
+                return@withContext parseDecision(spokenText, rawText)
             }
         } catch (e: Exception) {
             return@withContext BrainDecision(
-                userSaid = "Network Error",
+                userSaid = spokenText,
                 action = "chat",
                 target = "",
                 extra = e.message.orEmpty(),
-                reply = "बॉस, इंटरनेट कनेक्शन में दिक्कत आ रही है।"
+                reply = "बॉस, इंटरनेट कनेक्शन चेक करें।"
             )
         }
     }
 
-    private fun parseDecision(rawText: String): BrainDecision {
+    private fun parseDecision(spokenText: String, rawText: String): BrainDecision {
         val cleaned = rawText
             .removePrefix("```json")
             .removePrefix("```")
@@ -299,14 +195,14 @@ Examples:
             val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
             val obj = JSONObject(jsonStr)
             BrainDecision(
-                userSaid = obj.optString("user_said", "Voice command").ifBlank { "Voice command" },
+                userSaid = obj.optString("user_said", spokenText).ifBlank { spokenText },
                 action = obj.optString("action", "chat"),
                 target = obj.optString("target", ""),
                 extra = obj.optString("extra", ""),
-                reply = obj.optString("reply", "ठीक है बॉस。")
+                reply = obj.optString("reply", "ठीक है बॉस।")
             )
         } catch (_: Exception) {
-            BrainDecision("Voice command", "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
+            BrainDecision(spokenText, "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
         }
     }
 
@@ -396,29 +292,5 @@ Examples:
         } catch (_: InterruptedException) {
         }
         stopSpeaking()
-    }
-
-    private fun pcmToWav(pcm: ByteArray, sampleRate: Int): ByteArray {
-        val totalDataLen = pcm.size + 36
-        val byteRate = sampleRate * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray())
-        header.putInt(totalDataLen)
-        header.put("WAVE".toByteArray())
-        header.put("fmt ".toByteArray())
-        header.putInt(16)
-        header.putShort(1)
-        header.putShort(1)
-        header.putInt(sampleRate)
-        header.putInt(byteRate)
-        header.putShort(2)
-        header.putShort(16)
-        header.put("data".toByteArray())
-        header.putInt(pcm.size)
-
-        val out = ByteArrayOutputStream(44 + pcm.size)
-        out.write(header.array())
-        out.write(pcm)
-        return out.toByteArray()
     }
 }
