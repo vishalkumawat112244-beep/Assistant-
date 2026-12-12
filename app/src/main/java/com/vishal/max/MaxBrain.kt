@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -74,49 +75,60 @@ class MaxBrain(private val context: Context) {
         playPcm(pcm)
     }
 
-    suspend fun decideFromText(spokenText: String, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
-        val lower = spokenText.lowercase().trim()
+    suspend fun decideFromCapture(capture: CommandCapture, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
+        val lower = capture.matchedText.lowercase().trim()
 
-        // 1. Instant local shortcut (bina internet/API wait ke turant kaam karega)
-        if (lower.contains("youtube") && (lower.contains("open") || lower.contains("kholo") || lower == "youtube")) {
-            return@withContext BrainDecision(spokenText, "open_app", "youtube", "", "ठीक है बॉस, यूट्यूब खोल रहा हूँ।")
-        }
-        if (lower.contains("whatsapp") && (lower.contains("open") || lower.contains("kholo") || lower == "whatsapp")) {
-            return@withContext BrainDecision(spokenText, "open_app", "whatsapp", "", "ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।")
-        }
-        if (lower.contains("instagram") && (lower.contains("open") || lower.contains("kholo") || lower == "instagram")) {
-            return@withContext BrainDecision(spokenText, "open_app", "instagram", "", "ठीक है बॉस, इंस्टाग्राम खोल रहा हूँ।")
-        }
-        if (lower.contains("camera") && (lower.contains("open") || lower.contains("kholo") || lower == "camera")) {
-            return@withContext BrainDecision(spokenText, "open_app", "camera", "", "ठीक है बॉस, कैमरा खोल रहा हूँ।")
-        }
-        if (lower.contains("flashlight") || lower.contains("torch")) {
-            val state = if (lower.contains("off") || lower.contains("band")) "off" else "on"
-            val msg = if (state == "on") "ठीक है बॉस, फ्लैशलाइट चालू कर दी है।" else "ठीक है बॉस, फ्लैशलाइट बंद कर दी है।"
-            return@withContext BrainDecision(spokenText, "torch", state, "", msg)
+        // 1. Instant offline app/device shortcuts
+        if (lower.isNotEmpty()) {
+            if (lower.contains("youtube")) {
+                return@withContext BrainDecision(capture.matchedText, "open_app", "youtube", "", "ठीक है बॉस, यूट्यूब खोल रहा हूँ।")
+            }
+            if (lower.contains("whatsapp")) {
+                return@withContext BrainDecision(capture.matchedText, "open_app", "whatsapp", "", "ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।")
+            }
+            if (lower.contains("instagram")) {
+                return@withContext BrainDecision(capture.matchedText, "open_app", "instagram", "", "ठीक है बॉस, इंस्टाग्राम खोल रहा हूँ।")
+            }
+            if (lower.contains("camera")) {
+                return@withContext BrainDecision(capture.matchedText, "open_app", "camera", "", "ठीक है बॉस, कैमरा खोल रहा हूँ।")
+            }
+            if (lower.contains("settings")) {
+                return@withContext BrainDecision(capture.matchedText, "open_app", "settings", "", "ठीक है बॉस, सेटिंग्स खोल रहा हूँ।")
+            }
+            if (lower.contains("chrome") || lower.contains("google")) {
+                return@withContext BrainDecision(capture.matchedText, "open_app", "chrome", "", "ठीक है बॉस, क्रोम खोल रहा हूँ।")
+            }
+            if (lower.contains("flashlight") || lower.contains("torch")) {
+                val state = if (lower.contains("off")) "off" else "on"
+                val msg = if (state == "on") "ठीक है बॉस, फ्लैशलाइट चालू कर दी है।" else "ठीक है बॉस, फ्लैशलाइट बंद कर दी है।"
+                return@withContext BrainDecision(capture.matchedText, "torch", state, "", msg)
+            }
         }
 
-        // 2. Baaki saare sawalon aur complex commands ke liye Gemini 2.5 Flash
+        // 2. Baaki koi bhi Hindi/English sawal ya conversation -> Gemini 2.5 Flash Audio
+        val wav = capture.wavBytes ?: return@withContext BrainDecision("", "silent", "", "", "")
+        return@withContext askGeminiWithAudio(wav, memoryContext)
+    }
+
+    private fun askGeminiWithAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision {
         val apiKey = BuildConfig.GEMINI_API_KEY.trim()
         if (apiKey.isBlank()) {
-            return@withContext BrainDecision(
-                userSaid = spokenText,
-                action = "chat",
-                target = "",
-                extra = "",
-                reply = "बॉस, जेमिनी एपीआई की सेट नहीं है।"
-            )
+            return BrainDecision("API Key Missing", "chat", "", "", "बॉस, जेमिनी एपीआई की सेट नहीं है।")
         }
+
+        val b64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+        val inlineData = JSONObject().apply {
+            put("mime_type", "audio/wav")
+            put("data", b64Audio)
+        }
+        val audioPart = JSONObject().apply { put("inline_data", inlineData) }
 
         val prompt = """
 $memoryContext
 
-User ne kaha hai: "$spokenText"
-
-Is command ya sawal ko samjho (note: speech-to-text English phonemes mein Hindi shabd bhi likh sakta hai, jaise "tum kya kar sakti ho" ya "aaj ka mausam").
-SIRF ek valid JSON object return karo (bina ```json markdown ke):
+Is audio mein user (Boss) ne jo kaha hai use dhyan se suno (chahe Hindi mein ho ya English mein, jaise "Hello kya kar rahe ho", "Aaj ka mausam", "YouTube par Arijit Singh ke gaane chalao", etc.) aur SIRF ek valid JSON object return karo (bina ```json markdown ke):
 {
-  "user_said": "$spokenText",
+  "user_said": "user ne jo bola uska saaf text",
   "action": "open_app | youtube_search | google_search | call | whatsapp | torch | settings | chat",
   "target": "app ka naam, ya search query, ya phone number, ya on/off",
   "extra": "agar whatsapp message ho toh yahan likho, warna khali chhodo",
@@ -125,14 +137,17 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
         """.trimIndent()
 
         val textPart = JSONObject().apply { put("text", prompt) }
-        val parts = JSONArray().apply { put(textPart) }
+        val parts = JSONArray().apply {
+            put(audioPart)
+            put(textPart)
+        }
         val content = JSONObject().apply { put("parts", parts) }
         val contents = JSONArray().apply { put(content) }
 
         val sysPart = JSONObject().apply {
             put(
                 "text",
-                "तुम मैक्स हो, एक स्मार्ट इंडियन एआई फोन असिस्टेंट जिसके पास मेमोरी है और जो फोन के ऐप्स चला सकता है। हमेशा वैलिड JSON में ही जवाब दो।"
+                "तुम मैक्स हो, एक दोस्ताना और स्मार्ट इंडियन एआई फोन असिस्टेंट। हमेशा वैलिड JSON में ही जवाब दो।"
             )
         }
         val sysInst = JSONObject().apply { put("parts", JSONArray().put(sysPart)) }
@@ -148,16 +163,16 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
             .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        try {
+        return try {
             client.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return@withContext BrainDecision(
-                        userSaid = spokenText,
+                    return BrainDecision(
+                        userSaid = "Gemini Error ${resp.code}",
                         action = "chat",
                         target = "",
-                        extra = "HTTP ${resp.code}",
-                        reply = "बॉस, जेमिनी सर्वर से एरर कोड ${resp.code} आया है।"
+                        extra = raw.take(120),
+                        reply = "बॉस, जेमिनी एपीआई से एरर कोड ${resp.code} आया है, कृपया नई एपीआई की चेक करें।"
                     )
                 }
                 val root = JSONObject(raw)
@@ -170,20 +185,14 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
                     .orEmpty()
                     .trim()
 
-                return@withContext parseDecision(spokenText, rawText)
+                parseDecision(rawText)
             }
         } catch (e: Exception) {
-            return@withContext BrainDecision(
-                userSaid = spokenText,
-                action = "chat",
-                target = "",
-                extra = e.message.orEmpty(),
-                reply = "बॉस, इंटरनेट कनेक्शन चेक करें।"
-            )
+            BrainDecision("Network Error", "chat", "", e.message.orEmpty(), "बॉस, इंटरनेट कनेक्शन चेक करें।")
         }
     }
 
-    private fun parseDecision(spokenText: String, rawText: String): BrainDecision {
+    private fun parseDecision(rawText: String): BrainDecision {
         val cleaned = rawText
             .removePrefix("```json")
             .removePrefix("```")
@@ -195,14 +204,14 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
             val jsonStr = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
             val obj = JSONObject(jsonStr)
             BrainDecision(
-                userSaid = obj.optString("user_said", spokenText).ifBlank { spokenText },
+                userSaid = obj.optString("user_said", "Voice command").ifBlank { "Voice command" },
                 action = obj.optString("action", "chat"),
                 target = obj.optString("target", ""),
                 extra = obj.optString("extra", ""),
                 reply = obj.optString("reply", "ठीक है बॉस।")
             )
         } catch (_: Exception) {
-            BrainDecision(spokenText, "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
+            BrainDecision("Voice command", "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
         }
     }
 
