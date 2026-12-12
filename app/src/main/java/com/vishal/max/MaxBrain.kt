@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -99,7 +100,7 @@ class MaxBrain(private val context: Context) {
                 action = "chat",
                 target = "",
                 extra = "",
-                reply = "बॉस, ग्रोक सर्वर से कनेक्ट करने में एरर आया है।"
+                reply = "बॉस, ग्रोक सर्वर से कनेक्ट करने में एरर कोड $transcript आया है।"
             )
         }
         if (transcript.isBlank()) {
@@ -121,7 +122,12 @@ class MaxBrain(private val context: Context) {
             )
             .build()
 
-        val whisperUrl = "https://api.groq.com/openai/v1/audio/transcriptions"
+        val whisperUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegments("openai/v1/audio/transcriptions")
+            .build()
+
         val req = Request.Builder()
             .url(whisperUrl)
             .addHeader("Authorization", "Bearer $apiKey")
@@ -136,8 +142,8 @@ class MaxBrain(private val context: Context) {
                 }
                 JSONObject(raw).optString("text", "").trim()
             }
-        } catch (_: Exception) {
-            "ERR_NET"
+        } catch (e: Exception) {
+            "ERR_NET_${e.javaClass.simpleName}"
         }
     }
 
@@ -180,7 +186,12 @@ Examples:
             put("temperature", 0.3)
         }
 
-        val chatUrl = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+        val chatUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegments("openai/v1/chat/completions")
+            .build()
+
         val req = Request.Builder()
             .url(chatUrl)
             .addHeader("Authorization", "Bearer $apiKey")
@@ -268,7 +279,12 @@ Examples:
             put("language", "hi")
         }
 
-        val ttsUrl = "https://api.cartesia.ai/tts/bytes"
+        val ttsUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.cartesia.ai")
+            .addPathSegments("tts/bytes")
+            .build()
+
         val req = Request.Builder()
             .url(ttsUrl)
             .addHeader("X-API-Key", apiKey)
