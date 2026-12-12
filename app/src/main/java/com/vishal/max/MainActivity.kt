@@ -569,7 +569,6 @@ class MaxService : Service() {
             private var downY = 0f
             private var moved = false
 
-            
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 if (event.action == MotionEvent.ACTION_DOWN) {
                     startX = lp.x
@@ -635,6 +634,7 @@ class MaxService : Service() {
 
                 if (wav == null) {
                     updateNotif("Mic busy hai Boss")
+                    brain.speakText("बॉस, माइक व्यस्त है, कृपया स्क्रीन रिकॉर्डिंग बंद करके बोलें।")
                     return@launch
                 }
 
