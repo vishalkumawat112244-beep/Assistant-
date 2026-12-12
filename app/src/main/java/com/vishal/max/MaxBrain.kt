@@ -86,7 +86,9 @@ class MaxBrain(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     suspend fun recordCommandWavSilent(): ByteArray? = withContext(Dispatchers.IO) {
-        delay(200L)
+        // Wake-word AudioRecord ko poori tarah release hone ke liye 450ms pause
+        delay(450L)
+
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
@@ -96,25 +98,30 @@ class MaxBrain(private val context: Context) {
         if (minBuf <= 0) return@withContext null
 
         val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
             MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_RECOGNITION
+            MediaRecorder.AudioSource.DEFAULT
         )
 
         var recorder: AudioRecord? = null
-        for (src in sources) {
-            val r = AudioRecord(
-                src,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-            if (r.state == AudioRecord.STATE_INITIALIZED) {
-                recorder = r
-                break
-            } else {
-                r.release()
+        for (attempt in 1..3) {
+            for (src in sources) {
+                val r = AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2
+                )
+                if (r.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = r
+                    break
+                } else {
+                    r.release()
+                }
             }
+            if (recorder != null) break
+            delay(250L)
         }
 
         val activeRec = recorder ?: return@withContext null
@@ -124,8 +131,8 @@ class MaxBrain(private val context: Context) {
         var speechDetected = false
         var silenceMs = 0L
         var totalMs = 0L
-        val minRecordMs = 3200L
-        val maxTotalMs = 9500L
+        val minRecordMs = 3000L
+        val maxTotalMs = 8500L
         val stopAfterSilenceMs = 1100L
 
         try {
@@ -146,7 +153,7 @@ class MaxBrain(private val context: Context) {
                     pcmOut.write(byteBuf.array())
 
                     val rms = sqrt(sumSq / read)
-                    if (rms > 180.0) {
+                    if (rms > 150.0) {
                         speechDetected = true
                         silenceMs = 0L
                     } else {
@@ -156,7 +163,7 @@ class MaxBrain(private val context: Context) {
                     if (totalMs >= minRecordMs && speechDetected && silenceMs >= stopAfterSilenceMs) {
                         break
                     }
-                    if (totalMs >= 4500L && !speechDetected) {
+                    if (totalMs >= 4200L && !speechDetected) {
                         break
                     }
                 } else if (read < 0) {
@@ -173,7 +180,7 @@ class MaxBrain(private val context: Context) {
         }
 
         val pcmBytes = pcmOut.toByteArray()
-        if (pcmBytes.size < 6400) return@withContext null
+        if (pcmBytes.size < 3200) return@withContext null
         return@withContext pcmToWav(pcmBytes, sampleRate)
     }
 
@@ -185,7 +192,7 @@ class MaxBrain(private val context: Context) {
                 action = "chat",
                 target = "",
                 extra = "",
-                reply = "बॉस, गिटहब सीक्रेट्स में जेमिनी एपीआई की खाली है।"
+                reply = "बॉस, जेमिनी एपीआई की सेट नहीं है।"
             )
         }
 
@@ -213,6 +220,7 @@ JSON format:
 Examples:
 - "Open WhatsApp" / "WhatsApp kholo" -> {"user_said":"Open WhatsApp","action":"open_app","target":"whatsapp","extra":"","reply":"ठीक है बॉस, व्हाट्सएप खोल रहा हूँ।"}
 - "Open YouTube" / "YouTube kholo" -> {"user_said":"Open YouTube","action":"open_app","target":"youtube","extra":"","reply":"ठीक है बॉस, यूट्यूब खोल रहा हूँ।"}
+- "YouTube par Arijit Singh ke gaane chalao" -> {"user_said":"YouTube par Arijit Singh ke gaane chalao","action":"youtube_search","target":"Arijit Singh songs","extra":"","reply":"ठीक है बॉस, यूट्यूब पर अरिजीत सिंह के गाने चला रहा हूँ।"}
 - "Tum kya kar sakti ho" -> {"user_said":"Tum kya kar sakti ho","action":"chat","target":"","extra":"","reply":"बॉस, मैं आपके लिए ऐप्स खोल सकती हूँ, यूट्यूब पर गाने चला सकती हूँ, सर्च कर सकती हूँ और आपके हर सवाल का जवाब दे सकती हूँ।"}
         """.trimIndent()
 
@@ -248,17 +256,12 @@ Examples:
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val code = resp.code
-                    val errMsg = try {
-                        JSONObject(raw).optJSONObject("error")?.optString("message", "").orEmpty()
-                    } catch (_: Exception) {
-                        ""
-                    }
                     return@withContext BrainDecision(
                         userSaid = "Gemini Error $code",
                         action = "chat",
                         target = "",
-                        extra = errMsg,
-                        reply = "बॉस, जेमिनी एपीआई से एरर कोड $code आया है, कृपया एपीआई की चेक करें।"
+                        extra = raw.take(120),
+                        reply = "बॉस, जेमिनी एपीआई से एरर कोड $code आया है।"
                     )
                 }
                 val root = JSONObject(raw)
@@ -279,7 +282,7 @@ Examples:
                 action = "chat",
                 target = "",
                 extra = e.message.orEmpty(),
-                reply = "बॉस, इंटरनेट कनेक्शन या सर्वर में दिक्कत आ रही है।"
+                reply = "बॉस, इंटरनेट कनेक्शन में दिक्कत आ रही है।"
             )
         }
     }
@@ -300,7 +303,7 @@ Examples:
                 action = obj.optString("action", "chat"),
                 target = obj.optString("target", ""),
                 extra = obj.optString("extra", ""),
-                reply = obj.optString("reply", "ठीक है बॉस।")
+                reply = obj.optString("reply", "ठीक है बॉस。")
             )
         } catch (_: Exception) {
             BrainDecision("Voice command", "chat", "", "", cleaned.ifEmpty { "बॉस, फिर से बोलिए।" })
