@@ -1,210 +1,238 @@
 package com.vishal.max
 
+import android.Manifest
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.net.Uri
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.core.content.ContextCompat
+import java.net.URLEncoder
 
 class MaxActionExecutor(private val context: Context) {
 
     fun execute(action: String, target: String, extra: String): String {
-        return try {
-            val cleanAction = action.lowercase().trim()
-            val cleanTarget = target.trim()
-            val cleanExtra = extra.trim()
+        val act = action.lowercase().trim()
+        val tgt = target.trim()
 
-            when (cleanAction) {
-                "open_app" -> openApp(cleanTarget)
-                "youtube_search" -> searchYouTube(cleanTarget.ifEmpty { cleanExtra })
-                "google_search" -> searchGoogle(cleanTarget.ifEmpty { cleanExtra })
-                "call" -> dialNumber(cleanTarget)
-                "whatsapp" -> openWhatsApp(cleanTarget, cleanExtra)
-                "torch" -> toggleTorch(cleanTarget)
-                "settings" -> openSettings(cleanTarget)
-                else -> "Baatcheet"
-            }
-        } catch (e: Exception) {
-            "Action error: ${e.message ?: "unknown"}"
+        return when (act) {
+            "open_app" -> openApp(tgt)
+            "youtube_play", "youtube_search" -> playOnYouTube(tgt)
+            "google_search" -> searchOnGoogle(tgt)
+            "call" -> callContactOrNumber(tgt)
+            "whatsapp" -> sendWhatsApp(tgt, extra)
+            "torch" -> setTorch(tgt.lowercase() != "off")
+            "read_screen" -> readScreen()
+            "settings" -> openSettings()
+            else -> "Baatcheet"
         }
     }
 
-    private fun safeStartActivity(intent: Intent): Boolean {
-        return try {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
+    private fun openApp(name: String): String {
+        val n = name.lowercase()
+        if (n.contains("camera")) {
+            val i = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(i)
+            return "Camera khola"
         }
+        if (n.contains("setting")) return openSettings()
+
+        val pkg = when {
+            n.contains("youtube") -> "com.google.android.youtube"
+            n.contains("whatsapp") -> "com.whatsapp"
+            n.contains("instagram") -> "com.instagram.android"
+            n.contains("chrome") -> "com.android.chrome"
+            n.contains("facebook") -> "com.facebook.katana"
+            n.contains("telegram") -> "org.telegram.messenger"
+            n.contains("spotify") -> "com.spotify.music"
+            n.contains("maps") -> "com.google.android.apps.maps"
+            n.contains("play store") -> "com.android.vending"
+            else -> findPackageByLabel(n)
+        }
+
+        if (pkg != null) {
+            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launch)
+                return "$name khola"
+            }
+        }
+        return "$name nahi mila"
     }
 
-    private fun openApp(appName: String): String {
-        val lower = appName.lowercase().trim()
-        if (lower.isEmpty()) return "App ka naam nahi mila"
-
-        // Special system apps
-        if (lower.contains("camera") || lower.contains("कैमरा")) {
-            val i = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
-            return if (safeStartActivity(i)) "Camera khola" else "Camera nahi khul paya"
-        }
-
-        if (lower.contains("setting") || lower.contains("सेटिंग")) {
-            return openSettings("")
-        }
-
-        // YouTube special handling (3-layer fallback)
-        if (lower.contains("youtube") || lower.contains("यूट्यूब")) {
-            val pm = context.packageManager
-            val ytLaunch = pm.getLaunchIntentForPackage("com.google.android.youtube")
-            if (ytLaunch != null && safeStartActivity(ytLaunch)) {
-                return "YouTube khola"
-            }
-            val ytDeepLink = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube://"))
-            if (safeStartActivity(ytDeepLink)) {
-                return "YouTube khola"
-            }
-            val ytWeb = Intent(Intent.ACTION_VIEW, Uri.parse("https://m.youtube.com"))
-            if (safeStartActivity(ytWeb)) {
-                return "YouTube browser mein khola"
-            }
-            return "YouTube nahi khul paya"
-        }
-
-        // Common apps package mapping
-        val knownPackages = mapOf(
-            "whatsapp" to "com.whatsapp",
-            "व्हाट्सएप" to "com.whatsapp",
-            "instagram" to "com.instagram.android",
-            "इंस्टाग्राम" to "com.instagram.android",
-            "facebook" to "com.facebook.katana",
-            "फेसबुक" to "com.facebook.katana",
-            "chrome" to "com.android.chrome",
-            "क्रोम" to "com.android.chrome",
-            "play store" to "com.android.vending",
-            "प्ले स्टोर" to "com.android.vending",
-            "maps" to "com.google.android.apps.maps",
-            "मैप्स" to "com.google.android.apps.maps",
-            "gmail" to "com.google.android.gm",
-            "spotify" to "com.spotify.music",
-            "telegram" to "org.telegram.messenger",
-            "snapchat" to "com.snapchat.android",
-            "free fire" to "com.dts.freefiremax"
-        )
-
+    private fun findPackageByLabel(query: String): String? {
         val pm = context.packageManager
-
-        for ((key, pkg) in knownPackages) {
-            if (lower.contains(key)) {
-                val launch = pm.getLaunchIntentForPackage(pkg)
-                if (launch != null && safeStartActivity(launch)) {
-                    return "$appName khola"
-                }
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(mainIntent, 0)
+        for (info in apps) {
+            val label = info.loadLabel(pm).toString().lowercase()
+            if (label.contains(query)) {
+                return info.activityInfo.packageName
             }
         }
-
-        // Installed apps mein naam se search karo
-        try {
-            val installed = pm.getInstalledApplications(0)
-            for (appInfo in installed) {
-                val label = pm.getApplicationLabel(appInfo).toString().lowercase()
-                if (label.contains(lower) || lower.contains(label)) {
-                    val launch = pm.getLaunchIntentForPackage(appInfo.packageName)
-                    if (launch != null && safeStartActivity(launch)) {
-                        return "${pm.getApplicationLabel(appInfo)} khola"
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-
-        return "$appName app nahi mila"
+        return null
     }
 
-    private fun searchYouTube(query: String): String {
+    private fun playOnYouTube(query: String): String {
         if (query.isBlank()) return openApp("youtube")
-        val encoded = Uri.encode(query)
-
-        val appIntent = Intent(Intent.ACTION_SEARCH).apply {
+        // Accessibility service ko bolo ki YouTube khulte hi pehla video play kare
+        MaxAccessibilityService.scheduleYouTubeAutoPlay()
+        val intent = Intent(Intent.ACTION_SEARCH).apply {
             setPackage("com.google.android.youtube")
-            putExtra("query", query)
+            putExtra(SearchManager.QUERY, query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (safeStartActivity(appIntent)) {
-            return "YouTube par '$query' search kiya"
+        return try {
+            context.startActivity(intent)
+            "YouTube par '$query' play kiya"
+        } catch (_: Exception) {
+            val web = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.youtube.com/results?search_query=" + URLEncoder.encode(query, "UTF-8"))
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(web)
+            "YouTube search khola"
         }
-
-        val webIntent = Intent(
-            Intent.ACTION_VIEW,
-            Uri.parse("https://www.youtube.com/results?search_query=$encoded")
-        )
-        if (safeStartActivity(webIntent)) {
-            return "YouTube par '$query' khola"
-        }
-        return "YouTube search nahi ho paya"
     }
 
-    private fun searchGoogle(query: String): String {
-        if (query.isBlank()) return "Search query khali thi"
-        val encoded = Uri.encode(query)
+    private fun searchOnGoogle(query: String): String {
         val intent = Intent(
             Intent.ACTION_VIEW,
-            Uri.parse("https://www.google.com/search?q=$encoded")
+            Uri.parse("https://www.google.com/search?q=" + URLEncoder.encode(query, "UTF-8"))
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return "Google par '$query' search kiya"
+    }
+
+    /**
+     * Emoji aur special symbols hata kar clean naam banata hai (jaise "Mummy ❤️" -> "mummy")
+     */
+    private fun cleanNameForMatch(raw: String): String {
+        return raw.lowercase()
+            .replace(Regex("[^a-z0-9\\u0900-\\u097F\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun lookupPhoneNumber(nameOrNumber: String): String? {
+        val digits = nameOrNumber.filter { it.isDigit() || it == '+' }
+        if (digits.length >= 7) return digits
+
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+
+        val targetClean = cleanNameForMatch(nameOrNumber)
+        if (targetClean.isEmpty()) return null
+
+        val cursor = context.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            ),
+            null,
+            null,
+            null
         )
-        return if (safeStartActivity(intent)) {
-            "Google par '$query' search kiya"
-        } else {
-            "Google search nahi khul paya"
+
+        var bestMatchNumber: String? = null
+        cursor?.use { c ->
+            val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            while (c.moveToNext()) {
+                val rawName = c.getString(nameIdx).orEmpty()
+                val num = c.getString(numIdx).orEmpty().trim()
+                val cleanContact = cleanNameForMatch(rawName)
+
+                if (cleanContact == targetClean) {
+                    return num
+                }
+                if (cleanContact.contains(targetClean) || targetClean.contains(cleanContact)) {
+                    bestMatchNumber = num
+                }
+            }
         }
+        return bestMatchNumber
     }
 
-    private fun dialNumber(phone: String): String {
-        val digits = phone.filter { it.isDigit() || it == '+' }
-        if (digits.isBlank()) return "Number nahi mila"
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
-        return if (safeStartActivity(intent)) {
-            "$digits par dial pad khola"
-        } else {
-            "Dialer nahi khul paya"
+    private fun callContactOrNumber(target: String): String {
+        val number = lookupPhoneNumber(target)
+        if (number.isNullOrBlank()) {
+            val dial = Intent(Intent.ACTION_DIAL).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(dial)
+            return "Contact '$target' nahi mila, Dialer khola"
         }
+
+        val hasCallPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        val action = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.parse("tel:" + Uri.encode(number))).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return "$target ($number) ko call lagaya"
     }
 
-    private fun openWhatsApp(phone: String, message: String): String {
-        val digits = phone.filter { it.isDigit() }
-        val uri = if (digits.isNotEmpty()) {
-            Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(message)}")
-        } else {
-            Uri.parse("https://api.whatsapp.com/send?text=${Uri.encode(message)}")
+    private fun sendWhatsApp(target: String, message: String): String {
+        val rawNumber = lookupPhoneNumber(target)
+        if (!rawNumber.isNullOrBlank()) {
+            var digits = rawNumber.filter { it.isDigit() }
+            if (digits.length == 10) digits = "91$digits"
+
+            if (message.isNotBlank()) {
+                MaxAccessibilityService.scheduleWhatsAppSend(message)
+            }
+            val url = "https://api.whatsapp.com/send?phone=$digits&text=" + URLEncoder.encode(message, "UTF-8")
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                setPackage("com.whatsapp")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return try {
+                context.startActivity(intent)
+                "$target ko WhatsApp par '$message' bheja"
+            } catch (_: Exception) {
+                openApp("whatsapp")
+            }
         }
-        val intent = Intent(Intent.ACTION_VIEW, uri)
-        return if (safeStartActivity(intent)) {
-            "WhatsApp khola"
-        } else {
-            openApp("whatsapp")
-        }
+        return openApp("whatsapp")
     }
 
-    private fun toggleTorch(state: String): String {
-        val turnOn = state.lowercase().contains("on") || state.contains("चालू") || state.contains("जला")
+    private fun readScreen(): String {
+        val svc = MaxAccessibilityService.instance
+            ?: return "Accessibility permission chalu nahi hai Boss"
+        val text = svc.readCurrentScreenText()
+        return if (text.isBlank()) "Screen par koi text nahi mila" else "Screen text: $text"
+    }
+
+    private fun setTorch(on: Boolean): String {
         return try {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val cameraId = cm.cameraIdList.firstOrNull() ?: return "Flashlight nahi mili"
-            cm.setTorchMode(cameraId, turnOn)
-            if (turnOn) "Flashlight on ki" else "Flashlight off ki"
+            val id = cm.cameraIdList.firstOrNull() ?: return "Flashlight nahi mili"
+            cm.setTorchMode(id, on)
+            if (on) "Flashlight chalu ki" else "Flashlight band ki"
         } catch (_: Exception) {
-            "Flashlight control nahi ho paya"
+            "Flashlight error"
         }
     }
 
-    private fun openSettings(section: String): String {
-        val lower = section.lowercase()
-        val actionStr = when {
-            lower.contains("wifi") || lower.contains("वाईफाई") -> Settings.ACTION_WIFI_SETTINGS
-            lower.contains("bluetooth") || lower.contains("ब्लूटूथ") -> Settings.ACTION_BLUETOOTH_SETTINGS
-            lower.contains("display") || lower.contains("brightness") -> Settings.ACTION_DISPLAY_SETTINGS
-            else -> Settings.ACTION_SETTINGS
+    private fun openSettings(): String {
+        val i = Intent(Settings.ACTION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val intent = Intent(actionStr)
-        return if (safeStartActivity(intent)) "Settings kholi" else "Settings nahi khul payi"
+        context.startActivity(i)
+        return "Settings kholi"
     }
 }
