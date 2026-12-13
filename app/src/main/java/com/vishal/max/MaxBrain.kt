@@ -37,9 +37,9 @@ data class BrainDecision(
 class MaxBrain(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(22, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val voiceIds = listOf(
@@ -49,12 +49,11 @@ class MaxBrain(private val context: Context) {
     )
 
     private val chulbuleGreetings = listOf(
-        "हाँ जी बॉस, हुक्म कीजिए, आज क्या धमाल करना है?",
-        "बोलिए बॉस, आपकी खिदमत में मैक्स हाज़िर है!",
-        "ओके बॉस, बताइए किस काम को चुटकियों में निपटाना है?",
-        "जी बॉस, कान और दिमाग दोनों खुले हैं, बताइए क्या करना है?",
-        "आ गया मैं बॉस! बताइए किसको कॉल लगाना है या क्या खोलना है?",
-        "यस बॉस! बताइए आज कौन सा नया काम करना है?"
+        "हाँ जी बॉस, हुक्म कीजिए?",
+        "बोलिए बॉस, मैक्स हाज़िर है!",
+        "ओके बॉस, बताइए क्या करना है?",
+        "जी बॉस, सुन रहा हूँ!",
+        "यस बॉस, बोलिए!"
     )
 
     private var currentTrack: AudioTrack? = null
@@ -82,7 +81,7 @@ class MaxBrain(private val context: Context) {
         }
         lastGreetingIndex = idx
 
-        val cacheFile = File(context.cacheDir, "max_greet_v4_$idx.pcm")
+        val cacheFile = File(context.cacheDir, "max_greet_fast_$idx.pcm")
         if (cacheFile.exists() && cacheFile.length() > 1000) {
             playPcm(cacheFile.readBytes())
             return@withContext
@@ -124,7 +123,7 @@ class MaxBrain(private val context: Context) {
                 action = "chat",
                 target = "",
                 extra = "",
-                reply = "बॉस, ग्रोक सर्वर से कनेक्ट करने में एरर कोड $transcript आया है।"
+                reply = "बॉस, ग्रोक सर्वर एरर $transcript आया है।"
             )
         }
         if (transcript.isBlank()) {
@@ -147,7 +146,8 @@ class MaxBrain(private val context: Context) {
 
         val isMulti = lower.contains("aur") || lower.contains("phir") || lower.contains("split") ||
             lower.contains("follow") || lower.contains("status") || lower.contains("download") ||
-            lower.contains("search") || lower.contains("और") || lower.contains("फिर")
+            lower.contains("search") || lower.contains("और") || lower.contains("फिर") ||
+            lower.contains("सर्च") || lower.contains("फॉलो")
 
         if (!isMulti) {
             if (lower == "home" || lower == "home screen" || lower.contains("home par") || lower.contains("होम")) {
@@ -215,7 +215,7 @@ class MaxBrain(private val context: Context) {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return "बॉस, स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
 
-        val models = fetchAvailableGroqChatModels(apiKey)
+        val models = fetchFastGroqChatModels(apiKey)
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
@@ -228,18 +228,18 @@ class MaxBrain(private val context: Context) {
         val messages = JSONArray().apply {
             put(JSONObject().apply {
                 put("role", "system")
-                put("content", "Tum Max ho. Neeche phone ki screen par dikh raha raw text diya gaya hai. User ko 2-3 chhoti, clear Devanagari Hindi lines mein batao ki abhi screen par kya khula hai aur kya likha hai. User ko 'बॉस' bulao.")
+                put("content", "Tum Max ho. Screen par dikh raha raw text 2 chhoti Devanagari Hindi lines mein samjhao aur user ko 'बॉस' bulao.")
             })
             put(JSONObject().apply {
                 put("role", "user")
-                put("content", rawScreenText.take(1200))
+                put("content", rawScreenText.take(1000))
             })
         }
 
         val payload = JSONObject().apply {
             put("model", models.firstOrNull() ?: "llama-3.1-8b-instant")
             put("messages", messages)
-            put("temperature", 0.3)
+            put("temperature", 0.2)
         }
 
         val req = Request.Builder()
@@ -269,7 +269,7 @@ class MaxBrain(private val context: Context) {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return "{\"action\":\"fail\",\"reason\":\"API key missing\"}"
 
-        val models = fetchAvailableGroqChatModels(apiKey)
+        val models = fetchFastGroqChatModels(apiKey)
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
@@ -280,7 +280,7 @@ class MaxBrain(private val context: Context) {
             .build()
 
         var lastCode = 0
-        for (modelName in models.take(4)) {
+        for (modelName in models.take(3)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "user")
@@ -323,7 +323,8 @@ class MaxBrain(private val context: Context) {
         return "{\"action\":\"fail\",\"reason\":\"HTTP $lastCode\"}"
     }
 
-    private fun fetchAvailableGroqChatModels(apiKey: String): List<String> {
+    // Ultra-fast model order: llama-3.1-8b-instant first (~0.3s response)
+    private fun fetchFastGroqChatModels(apiKey: String): List<String> {
         val modelsUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
@@ -362,10 +363,10 @@ class MaxBrain(private val context: Context) {
         }
 
         val preferred = listOf(
-            "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
-            "openai/gpt-oss-120b",
-            "openai/gpt-oss-20b"
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-20b",
+            "openai/gpt-oss-120b"
         )
         val ordered = mutableListOf<String>()
         for (p in preferred) {
@@ -389,7 +390,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("language", "hi")
             .addFormDataPart(
                 "prompt",
-                "स्क्रीन पर क्या लिखा है पढ़ कर बताओ, ब्लूटूथ ऑन करो, वाई-फाई ऑन करो, इस फोटो को व्हाट्सएप पर स्टेटस लगा दो, इंस्टाग्राम और व्हाट्सएप को एक साथ खोलो, इंस्टाग्राम खोलो विशाल कुमावत को फॉलो करो, प्ले स्टोर पर स्नैपचैट सर्च करके डाउनलोड करो, यूट्यूब पर अरिजीत सिंह या मासूम शर्मा के गाने चलाओ, करीम को कॉल करो, मम्मी को कॉल करो."
+                "Shopsy पर Black shoes सर्च करो, Meesho, Flipkart, ZArchiver ओपन करो, Instagram ओपन करके विशाल कुमावत को फॉलो करो, ब्लूटूथ ऑन करो, वाई-फाई ऑन करो, इस फोटो को व्हाट्सएप पर स्टेटस लगा दो, इंस्टाग्राम और व्हाट्सएप को एक साथ खोलो, यूट्यूब पर गाने चलाओ."
             )
             .build()
 
@@ -422,21 +423,21 @@ class MaxBrain(private val context: Context) {
     }
 
     private fun askGroqLlama(apiKey: String, spokenText: String, memoryContext: String): BrainDecision {
-        val models = fetchAvailableGroqChatModels(apiKey)
+        val models = fetchFastGroqChatModels(apiKey)
         var lastCode = 0
         var lastErr = ""
 
         val systemPrompt = """
 $memoryContext
 
-Tum Max ho, ek Autonomous Android AI Agent jo Hindi aur English (Hinglish) dono samajhta hai.
-Har kaam ke liye alag hard-coded rule ki zaroorat nahi hai—tum Generic Agent Loop ("screen_agent") chala sakte ho jo kisi bhi app ko khol kar screen dekh kar step-by-step kaam karta hai!
+Tum Max ho, ek fast Autonomous Android AI Agent.
+App names ko sahi English spelling mein convert karo: "सौप सी" -> "Shopsy", "मीशो" -> "Meesho", "जाय जड़ अचीवर" -> "ZArchiver", "ब्लेक" -> "Black".
 
 Available actions:
-- "open_app": target = kisi bhi installed app ka naam (English mein likho, jaise "instagram", "whatsapp", "play store", "amazon", "youtube", "gallery")
-- "split_screen": target = "app1|app2" (jaise "instagram|whatsapp" - dono apps ek saath split screen mein kholne ke liye)
-- "youtube_play": target = song/video search query
-- "screen_agent": target = poora goal (kisi bhi app ya current screen par search, click, follow, status lagana, download, ya kuchh bhi karne ke liye)
+- "open_app": target = app name (jaise "Shopsy", "Instagram", "WhatsApp", "ZArchiver", "Play Store", "YouTube")
+- "split_screen": target = "app1|app2" (jaise "Instagram|WhatsApp")
+- "youtube_play": target = song/video query
+- "screen_agent": target = poora goal (kisi bhi app mein search, click, follow, status lagana, download karne ke liye)
 - "whatsapp": target = contact name/number, extra = message text
 - "call": target = contact name/number
 - "read_screen": target = ""
@@ -451,7 +452,8 @@ Available actions:
 - "google_search": target = search query
 - "chat": target = ""
 
-SIRF ek valid JSON object return karo (bina ```json markdown ke):
+Agar user kisi app ko khol kar andar koi kaam (search, follow, click, status) karne ko kahe, toh ek hi step {"action":"screen_agent","target":"..."} do!
+SIRF valid JSON return karo:
 {
   "user_said": "$spokenText",
   "action": "primary action",
@@ -460,7 +462,7 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
   "steps": [
     {"action": "step1_action", "target": "step1_target", "extra": ""}
   ],
-  "reply": "Devanagari Hindi mein chhota (1-2 line), friendly aur chulbula jawab, user ko बॉस bulao."
+  "reply": "Devanagari Hindi mein 1 chhoti line ka reply, user ko बॉस bulao."
 }
         """.trimIndent()
 
@@ -473,7 +475,7 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
             .addPathSegment("completions")
             .build()
 
-        for (modelName in models.take(4)) {
+        for (modelName in models.take(3)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -488,7 +490,8 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
-                put("temperature", 0.25)
+                put("temperature", 0.1)
+                put("response_format", JSONObject().apply { put("type", "json_object") })
             }
 
             val req = Request.Builder()
@@ -658,7 +661,7 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
 
         val durationMs = (pcm.size / 2L) * 1000L / sampleRate
         try {
-            Thread.sleep(durationMs + 150L)
+            Thread.sleep(durationMs + 100L)
         } catch (_: InterruptedException) {
         }
         stopSpeaking()
