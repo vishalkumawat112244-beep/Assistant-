@@ -25,6 +25,32 @@ data class ExecutionOutcome(
 
 class MaxActionExecutor(private val context: Context) {
 
+    // Installed apps ki cache taaki koi bhi nayi ya purani app 0.05 second mein turant khule
+    private var cachedAppLabels: Map<String, String>? = null
+    private var lastCacheTimeMs: Long = 0L
+
+    private fun getInstalledAppsMap(): Map<String, String> {
+        val now = System.currentTimeMillis()
+        val existing = cachedAppLabels
+        if (existing != null && now - lastCacheTimeMs < 60_000L) {
+            return existing
+        }
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(mainIntent, 0)
+        val map = HashMap<String, String>(apps.size)
+        for (info in apps) {
+            val label = info.loadLabel(pm).toString().lowercase().trim()
+            val pkg = info.activityInfo.packageName
+            if (label.isNotEmpty() && pkg.isNotEmpty()) {
+                map[label] = pkg
+            }
+        }
+        cachedAppLabels = map
+        lastCacheTimeMs = now
+        return map
+    }
+
     suspend fun executeDecision(decision: BrainDecision, brain: MaxBrain): ExecutionOutcome {
         val steps = decision.steps
         if (steps.isEmpty()) {
@@ -40,7 +66,7 @@ class MaxActionExecutor(private val context: Context) {
                 overrideReply = out.spokenOverride
             }
             if (i < steps.size - 1) {
-                delay(1400L)
+                delay(900L)
             }
         }
         return ExecutionOutcome(logs.joinToString(" -> "), overrideReply)
@@ -108,7 +134,7 @@ class MaxActionExecutor(private val context: Context) {
             )
             "volume" -> ExecutionOutcome(adjustVolume(tgt.lowercase() != "down"))
             "open_app" -> ExecutionOutcome(openApp(tgt))
-            "split_screen" -> ExecutionOutcome(openSplitScreen(tgt, brain))
+            "split_screen" -> ExecutionOutcome(openSplitScreen(tgt))
             "youtube_play", "youtube_search" -> ExecutionOutcome(playOnYouTube(tgt))
             "screen_agent" -> ExecutionOutcome(runAutonomousScreenAgent(tgt, extra, brain))
             "google_search" -> ExecutionOutcome(searchOnGoogle(tgt))
@@ -159,13 +185,12 @@ class MaxActionExecutor(private val context: Context) {
         }
 
         val svc = MaxAccessibilityService.instance ?: return "$featureName panel khola"
-        // Settings screen load hone ka intezar
-        delay(1500L)
+        delay(1000L)
 
         val goal = if (wantOn) {
-            "$featureName ka toggle switch ON karo: agar switch_checked=true hai toh done=true karo, warna Switch ya '$featureName' row ke center (x,y) par tap_xy karo"
+            "$featureName ka toggle switch ON karo: pehle dekho switch_checked=true hai kya, agar false hai toh '$featureName' row ke right side wale switch (x = ScreenWidth * 0.85, y = row center Y) par tap_xy karo"
         } else {
-            "$featureName ka toggle switch OFF karo: agar switch_checked=false hai toh done=true karo, warna Switch ya '$featureName' row ke center (x,y) par tap_xy karo"
+            "$featureName ka toggle switch OFF karo: pehle dekho switch_checked=false hai kya, agar true hai toh '$featureName' row ke right side wale switch (x = ScreenWidth * 0.85, y = row center Y) par tap_xy karo"
         }
         runAutonomousScreenAgent(goal, expectedPackage = "", brain = brain, maxSteps = 2)
         return "$featureName ${if (wantOn) "ON" else "OFF"} kiya"
@@ -184,7 +209,7 @@ class MaxActionExecutor(private val context: Context) {
     }
 
     private fun openApp(name: String): String {
-        val n = name.lowercase()
+        val n = name.lowercase().trim()
         if (n.contains("camera")) {
             val i = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -221,20 +246,21 @@ class MaxActionExecutor(private val context: Context) {
         }
         if (n.contains("setting")) return openSettings()
 
-        val pkg = when {
+        val fastPkg = when {
             n.contains("youtube studio") || n.contains("yt studio") -> "com.google.android.apps.youtube.creator"
-            n.contains("youtube") -> "com.google.android.youtube"
-            n.contains("whatsapp") -> "com.whatsapp"
-            n.contains("instagram") -> "com.instagram.android"
-            n.contains("chrome") -> "com.android.chrome"
-            n.contains("facebook") -> "com.facebook.katana"
-            n.contains("telegram") -> "org.telegram.messenger"
-            n.contains("spotify") -> "com.spotify.music"
-            n.contains("maps") -> "com.google.android.apps.maps"
+            n == "youtube" -> "com.google.android.youtube"
+            n == "whatsapp" -> "com.whatsapp"
+            n == "instagram" -> "com.instagram.android"
+            n == "chrome" -> "com.android.chrome"
+            n == "facebook" -> "com.facebook.katana"
+            n == "telegram" -> "org.telegram.messenger"
+            n == "spotify" -> "com.spotify.music"
+            n == "maps" -> "com.google.android.apps.maps"
             n.contains("play store") -> "com.android.vending"
-            else -> findPackageByLabel(n)
+            else -> null
         }
 
+        val pkg = fastPkg ?: findPackageFromCache(n)
         if (pkg != null) {
             val launch = context.packageManager.getLaunchIntentForPackage(pkg)
             if (launch != null) {
@@ -246,10 +272,18 @@ class MaxActionExecutor(private val context: Context) {
         return "$name nahi mila"
     }
 
-    /**
-     * Realme UI par 3-finger swipe up gesture + Recents fallback se Split Screen kholta hai
-     */
-    private suspend fun openSplitScreen(targetPair: String, brain: MaxBrain): String {
+    private fun findPackageFromCache(query: String): String? {
+        val apps = getInstalledAppsMap()
+        apps[query]?.let { return it }
+        for ((label, pkg) in apps) {
+            if (label.contains(query) || query.contains(label)) {
+                return pkg
+            }
+        }
+        return null
+    }
+
+    private suspend fun openSplitScreen(targetPair: String): String {
         val parts = targetPair.split("|", ",", " and ", " aur ").map { it.trim() }.filter { it.isNotEmpty() }
         val app1 = parts.getOrElse(0) { "instagram" }
         val app2 = parts.getOrElse(1) { "whatsapp" }
@@ -257,48 +291,39 @@ class MaxActionExecutor(private val context: Context) {
         val svc = MaxAccessibilityService.instance
         if (svc == null) {
             openApp(app1)
-            delay(800L)
+            delay(600L)
             openApp(app2)
             return "Accessibility service band hai Boss"
         }
 
-        // 1. Pehle app1 kholo aur poora load hone do
         openApp(app1)
-        delay(2200L)
-
-        // 2. Realme UI ka 3-finger swipe up gesture chalao (seedha Split Screen trigger karta hai)
-        svc.performThreeFingerSplitGesture()
         delay(1400L)
-
-        // 3. Ab neeche app2 kholo
+        svc.performThreeFingerSplitGesture()
+        delay(900L)
         openApp(app2)
         return "$app1 aur $app2 Split Screen mein khole"
     }
 
-    /**
-     * Autonomous Observe -> Think -> Act Loop (Target app khulne ka intezar karta hai aur har step ke baad screen re-check karta hai)
-     */
     private suspend fun runAutonomousScreenAgent(
         goal: String,
         expectedPackage: String,
         brain: MaxBrain,
-        maxSteps: Int = 8
+        maxSteps: Int = 7
     ): String {
         val svc = MaxAccessibilityService.instance
             ?: return "Accessibility service active nahi hai Boss"
 
-        // Agar pehle koi specific app kholne ko kaha gaya hai toh uske screen par aane tak (4 sec tak) wait karo
         if (expectedPackage.isNotBlank()) {
-            for (waitTry in 1..8) {
+            for (waitTry in 1..6) {
                 val curPkg = withContext(Dispatchers.Main) { svc.getCurrentPackageName() }
                 if (curPkg.contains(expectedPackage, ignoreCase = true)) {
-                    delay(900L)
+                    delay(600L)
                     break
                 }
-                delay(500L)
+                delay(400L)
             }
         } else {
-            delay(600L)
+            delay(400L)
         }
 
         val history = mutableListOf<String>()
@@ -330,23 +355,9 @@ class MaxActionExecutor(private val context: Context) {
             withContext(Dispatchers.Main) {
                 svc.executeVisionStep(op, nodeId, text, x, y, swipeDir)
             }
-            // Agli screen / animation load hone ke liye 1.6 sec ruko
-            delay(1600L)
+            delay(1100L)
         }
         return "Screen par '$goal' execute kiya"
-    }
-
-    private fun findPackageByLabel(query: String): String? {
-        val pm = context.packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(mainIntent, 0)
-        for (info in apps) {
-            val label = info.loadLabel(pm).toString().lowercase()
-            if (label.contains(query)) {
-                return info.activityInfo.packageName
-            }
-        }
-        return null
     }
 
     private fun playOnYouTube(query: String): String {
@@ -494,7 +505,7 @@ class MaxActionExecutor(private val context: Context) {
             if (on) "Flashlight chalu ki" else "Flashlight band ki"
         } catch (_: Exception) {
             "Flashlight error"
-     }
+        }
     }
 
     private fun openSettings(): String {
@@ -504,5 +515,4 @@ class MaxActionExecutor(private val context: Context) {
         context.startActivity(i)
         return "Settings kholi"
     }
-}
- 
+    
