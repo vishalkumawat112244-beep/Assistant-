@@ -91,7 +91,7 @@ class MaxAgent(
                 val t0 = System.currentTimeMillis()
                 val root = appRoot()
                 if (root == null) {
-                    Thread.sleep(500)
+                    Thread.sleep(250)
                     continue
                 }
                 val pkg = root.packageName?.toString() ?: ""
@@ -102,7 +102,7 @@ class MaxAgent(
                 warn = ""
                 val cmd = parse(reply)
                 if (cmd == null) {
-                    history.add("step " + step + ": JSON samajh nahi aaya, sirf JSON do")
+                    history.add("step " + step + ": sirf JSON do")
                     logs.add(StepLog(step, "parse", "", "", false, pkg, System.currentTimeMillis() - t0, "bad_json"))
                     continue
                 }
@@ -131,7 +131,7 @@ class MaxAgent(
                 if (tries >= 2) {
                     method = "skipped_repeated_fail"
                     skip = true
-                    warn = "Ye kadam 2 baar bekaar gaya. Dusra element ya dusra tarika chuno."
+                    warn = "Ye kadam 2 baar fail hua. Dusra element ya tarika chuno."
                 } else if (action == "click") {
                     if (el == null) {
                         method = "no_such_id"
@@ -155,7 +155,7 @@ class MaxAgent(
                     method = setToggle(text, cmd.optString("state") == "on")
                 } else if (action == "type") {
                     var node: AccessibilityNodeInfo? = null
-                    if (el != null) {
+                    if (el != null && el.editable) {
                         node = el.node
                     } else {
                         for (e in els) {
@@ -175,7 +175,7 @@ class MaxAgent(
                     } else {
                         method = "no_input_field"
                         skip = true
-                        warn = "Screen par koi input box nahi mila."
+                        warn = "Pehle search box/icon par click karo taaki input field khule."
                     }
                 } else if (action == "enter") {
                     val f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
@@ -185,7 +185,7 @@ class MaxAgent(
                     } else {
                         method = "enter_not_possible"
                         skip = true
-                        warn = "Enter nahi ho paya, search button ya suggestion par click karo."
+                        warn = "Enter nahi ho paya, list mein dikh rahe search result par click karo."
                     }
                 } else if (action == "scroll_down" || action == "scroll_up") {
                     val sc = findScrollable(root)
@@ -207,7 +207,7 @@ class MaxAgent(
                     target = cmd.optString("app")
                     method = if (openApp(target)) "launched" else "app_not_found"
                 } else if (action == "wait") {
-                    Thread.sleep(1000)
+                    Thread.sleep(450)
                     method = "waited"
                 } else {
                     method = "unknown_action"
@@ -215,9 +215,10 @@ class MaxAgent(
                     warn = "Galat action: " + action
                 }
 
+                // Fast verification: max 1100ms wait, 150ms polling
                 var changed = false
                 if (!skip) {
-                    val after = waitChange(before)
+                    val after = waitChangeFast(before)
                     changed = after != before
                 }
                 if (!changed) {
@@ -229,13 +230,13 @@ class MaxAgent(
                 history.add("step " + step + ": " + action + " '" + target + "' via " + method + " -> " + note)
 
                 if (key == lastKey) {
-                    sameCount = sameCount + 1
+                    sameCount += 1
                 } else {
                     sameCount = 0
                 }
                 lastKey = key
                 if (sameCount >= 2) {
-                    warn = warn + " Tum wahi kadam dohra rahe ho."
+                    warn += " Wahi kadam mat dohrao."
                 }
                 if (sameCount >= 4) {
                     return AgentResult(false, "Loop mein atak gaya", logs)
@@ -248,49 +249,46 @@ class MaxAgent(
     }
 
     private fun buildPrompt(goal: String, els: List<UiEl>, pkg: String, history: List<String>, warn: String): String {
+        val dm = svc.resources.displayMetrics
+        val h = dm.heightPixels
         val sb = StringBuilder()
-        sb.append("Tum ek Android agent ho. Goal: ").append(goal).append("\n")
-        sb.append("Abhi ka app: ").append(pkg).append("\n")
-        sb.append("Screen ke elements (id | label | flags):\n")
+        sb.append("Tum fast Android agent ho. Goal: ").append(goal).append("\n")
+        sb.append("ActiveApp: ").append(pkg).append("\n")
+        sb.append("Elements (id | zone | label | flags):\n")
         for (e in els) {
-            sb.append(e.id).append(" | ").append(e.label).append(" | ")
-            if (e.clickable) {
-                sb.append("click ")
+            val zone = when {
+                e.cy < h * 0.16 -> "top"
+                e.cy > h * 0.87 -> "bottom"
+                else -> "mid"
             }
-            if (e.checkable) {
-                sb.append(if (e.checked) "switch:ON " else "switch:OFF ")
-            }
-            if (e.editable) {
-                sb.append("input ")
-            }
+            sb.append(e.id).append(" | ").append(zone).append(" | ").append(e.label).append(" | ")
+            if (e.clickable) sb.append("click ")
+            if (e.checkable) sb.append(if (e.checked) "switch:ON " else "switch:OFF ")
+            if (e.editable) sb.append("input ")
             sb.append("\n")
         }
-        sb.append("Ab tak ke kadam:\n")
-        for (h in history.takeLast(6)) {
-            sb.append(h).append("\n")
+        sb.append("History:\n")
+        for (item in history.takeLast(5)) {
+            sb.append(item).append("\n")
         }
         if (warn.isNotEmpty()) {
             sb.append("CHETAVNI: ").append(warn).append("\n")
         }
-        sb.append("Sirf ek JSON do, aur kuch nahi: ")
-        sb.append("{\"action\":\"click|type|enter|scroll_down|scroll_up|toggle|global|open_app|wait|done|fail|confirm\",")
-        sb.append("\"id\":number,\"text\":\"...\",\"state\":\"on|off\",\"app\":\"...\",\"reason\":\"...\"}\n")
-        sb.append("click: id do. type: text do (id optional). toggle: text = setting ka naam (Bluetooth, Wi-Fi), state on ya off. ")
-        sb.append("global: text = back|home|recents|notifications|quick_settings|split. open_app: app = app ka naam.\n")
-        sb.append("Agar kadam ka note 'screen_NAHI_badli' hai to wahi dobara mat karo. ")
-        sb.append("Goal poora ho gaya to done. Payment, order ya message bhejne se pehle confirm do.")
+        sb.append("Rules:\n")
+        sb.append("- Agar goal ke liye app abhi khuli nahi hai to pehle open_app chalao.\n")
+        sb.append("- Search ke baad top/mid list mein aaye result par click karo, bottom-right user profile tab ya 'Your story' par kabhi click mat karo.\n")
+        sb.append("- Sirf valid JSON do: {\"action\":\"click|type|enter|scroll_down|scroll_up|toggle|global|open_app|wait|done|fail|confirm\",\"id\":number,\"text\":\"...\",\"state\":\"on|off\",\"app\":\"...\",\"reason\":\"...\"}\n")
+        sb.append("- Payment, order ya message bhejne se pehle confirm do. Goal poora hote hi done do.")
         return sb.toString()
     }
 
     private fun parse(s: String): JSONObject? {
         val a = s.indexOf('{')
         val b = s.lastIndexOf('}')
-        if (a < 0 || b <= a) {
-            return null
-        }
+        if (a < 0 || b <= a) return null
         return try {
             JSONObject(s.substring(a, b + 1))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
@@ -298,27 +296,13 @@ class MaxAgent(
     private fun appRoot(): AccessibilityNodeInfo? {
         var best: AccessibilityNodeInfo? = null
         for (w in svc.windows) {
-            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) {
-                continue
-            }
-            val r = w.root
-            if (r == null) {
-                continue
-            }
-            if (r.packageName != null && r.packageName.toString() == svc.packageName) {
-                continue
-            }
-            if (w.isActive) {
-                return r
-            }
-            if (best == null) {
-                best = r
-            }
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val r = w.root ?: continue
+            if (r.packageName != null && r.packageName.toString() == svc.packageName) continue
+            if (w.isActive) return r
+            if (best == null) best = r
         }
-        if (best != null) {
-            return best
-        }
-        return svc.rootInActiveWindow
+        return best ?: svc.rootInActiveWindow
     }
 
     private fun collect(root: AccessibilityNodeInfo): List<UiEl> {
@@ -328,9 +312,7 @@ class MaxAgent(
     }
 
     private fun walk(n: AccessibilityNodeInfo, out: MutableList<UiEl>) {
-        if (out.size >= 60) {
-            return
-        }
+        if (out.size >= 55) return
         if (n.isVisibleToUser && !n.isPassword) {
             val r = Rect()
             n.getBoundsInScreen(r)
@@ -361,9 +343,7 @@ class MaxAgent(
         }
         for (i in 0 until n.childCount) {
             val c = n.getChild(i)
-            if (c != null) {
-                walk(c, out)
-            }
+            if (c != null) walk(c, out)
         }
     }
 
@@ -371,9 +351,7 @@ class MaxAgent(
         out.add(n)
         for (i in 0 until n.childCount) {
             val c = n.getChild(i)
-            if (c != null) {
-                flatten(c, out)
-            }
+            if (c != null) flatten(c, out)
         }
     }
 
@@ -381,9 +359,7 @@ class MaxAgent(
         val all = ArrayList<AccessibilityNodeInfo>()
         flatten(root, all)
         for (n in all) {
-            if (n.isScrollable && n.isVisibleToUser) {
-                return n
-            }
+            if (n.isScrollable && n.isVisibleToUser) return n
         }
         return null
     }
@@ -391,23 +367,23 @@ class MaxAgent(
     private fun signature(pkg: String, els: List<UiEl>): Int {
         val sb = StringBuilder(pkg)
         for (e in els) {
-            sb.append(e.label).append(e.checked).append(e.cx / 20).append(e.cy / 20)
+            sb.append(e.label).append(e.checked).append(e.cx / 25).append(e.cy / 25)
         }
         return sb.toString().hashCode()
     }
 
-    private fun waitChange(before: Int): Int {
+    private fun waitChangeFast(before: Int): Int {
         var sig = before
         var waited = 0
-        while (waited < 2500) {
-            Thread.sleep(300)
-            waited = waited + 300
+        while (waited < 1100) {
+            Thread.sleep(150)
+            waited += 150
             val r = appRoot()
             if (r != null) {
                 val p = r.packageName?.toString() ?: ""
                 sig = signature(p, collect(r))
                 if (sig != before) {
-                    Thread.sleep(400)
+                    Thread.sleep(150)
                     val r2 = appRoot()
                     if (r2 != null) {
                         val p2 = r2.packageName?.toString() ?: ""
@@ -428,7 +404,7 @@ class MaxAgent(
                 return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
             cur = cur.parent
-            depth = depth + 1
+            depth += 1
         }
         return false
     }
@@ -454,10 +430,10 @@ class MaxAgent(
         }
         val accepted = svc.dispatchGesture(g, cb, null)
         if (!accepted) {
-            lastGestureError = "dispatch_rejected (canPerformGestures / service connected?)"
+            lastGestureError = "dispatch_rejected"
             return false
         }
-        val finished = latch.await(3, TimeUnit.SECONDS)
+        val finished = latch.await(2, TimeUnit.SECONDS)
         if (!finished) {
             lastGestureError = "timeout"
         }
@@ -467,14 +443,7 @@ class MaxAgent(
     fun tapAt(x: Int, y: Int): Boolean {
         val p = Path()
         p.moveTo(x.toFloat(), y.toFloat())
-        return gesture(p, 80L)
-    }
-
-    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): Boolean {
-        val p = Path()
-        p.moveTo(x1.toFloat(), y1.toFloat())
-        p.lineTo(x2.toFloat(), y2.toFloat())
-        return gesture(p, ms)
+        return gesture(p, 60L)
     }
 
     private fun doGlobal(name: String): Boolean {
@@ -487,35 +456,63 @@ class MaxAgent(
             "split" -> AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
             else -> -1
         }
-        if (code < 0) {
-            return false
-        }
+        if (code < 0) return false
         return svc.performGlobalAction(code)
     }
 
     private fun openApp(name: String): Boolean {
+        val q = name.lowercase().replace(" ", "").trim()
+        if (q.isEmpty()) return false
         val pm = svc.packageManager
-        val i = Intent(Intent.ACTION_MAIN)
-        i.addCategory(Intent.CATEGORY_LAUNCHER)
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val list = pm.queryIntentActivities(i, 0)
+
+        var bestPkg: String? = null
+        var bestScore = 0
+
         for (ri in list) {
-            val label = ri.loadLabel(pm).toString()
-            if (label.equals(name, true) || label.contains(name, true)) {
-                val launch = pm.getLaunchIntentForPackage(ri.activityInfo.packageName)
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    svc.startActivity(launch)
-                    return true
-                }
+            val rawLabel = ri.loadLabel(pm).toString()
+            val label = rawLabel.lowercase().replace(" ", "").trim()
+            val pkg = ri.activityInfo.packageName
+            if (label == q || label.contains(q) || q.contains(label)) {
+                bestPkg = pkg
+                break
+            }
+            val score = commonPrefixAndChars(q, label)
+            if (score > bestScore && score >= 4) {
+                bestScore = score
+                bestPkg = pkg
+            }
+        }
+
+        if (bestPkg != null) {
+            val launch = pm.getLaunchIntentForPackage(bestPkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                svc.startActivity(launch)
+                return true
             }
         }
         return false
     }
 
-    private fun isSwitch(n: AccessibilityNodeInfo): Boolean {
-        if (n.isCheckable) {
-            return true
+    private fun commonPrefixAndChars(a: String, b: String): Int {
+        var matches = 0
+        val used = BooleanArray(b.length)
+        for (ch in a) {
+            for (j in b.indices) {
+                if (!used[j] && b[j] == ch) {
+                    used[j] = true
+                    matches++
+                    break
+                }
+            }
         }
+        return if (matches * 100 / maxOf(a.length, b.length) >= 65) matches else 0
+    }
+
+    private fun isSwitch(n: AccessibilityNodeInfo): Boolean {
+        if (n.isCheckable) return true
         val cn = n.className
         return cn != null && cn.toString().contains("Switch", true)
     }
@@ -553,20 +550,14 @@ class MaxAgent(
     }
 
     private fun setToggle(label: String, wantOn: Boolean): String {
-        val r0 = appRoot()
-        if (r0 == null) {
-            return "no_root"
-        }
-        val s0 = findToggle(r0, label)
-        if (s0 == null) {
-            return "toggle_not_found"
-        }
+        val r0 = appRoot() ?: return "no_root"
+        val s0 = findToggle(r0, label) ?: return "toggle_not_found"
         if (s0.isChecked == wantOn) {
             return if (wantOn) "already_on" else "already_off"
         }
 
         clickNodeOrParent(s0)
-        Thread.sleep(800)
+        Thread.sleep(450)
         val r1 = appRoot()
         if (r1 != null) {
             val s1 = findToggle(r1, label)
@@ -578,7 +569,7 @@ class MaxAgent(
         val rect = Rect()
         s0.getBoundsInScreen(rect)
         tapAt(rect.centerX(), rect.centerY())
-        Thread.sleep(800)
+        Thread.sleep(450)
         val r2 = appRoot()
         if (r2 != null) {
             val s2 = findToggle(r2, label)
