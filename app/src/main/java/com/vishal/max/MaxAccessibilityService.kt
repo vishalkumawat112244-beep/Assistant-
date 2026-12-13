@@ -1,6 +1,9 @@
 package com.vishal.max
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -15,7 +18,7 @@ class MaxAccessibilityService : AccessibilityService() {
         var instance: MaxAccessibilityService? = null
 
         @Volatile
-        var pendingTaskType: String = "" // "youtube_play", "whatsapp_send", "whatsapp_status", "instagram_follow"
+        var pendingTaskType: String = "" // "youtube_play", "whatsapp_send"
 
         @Volatile
         var pendingText: String = ""
@@ -23,40 +26,22 @@ class MaxAccessibilityService : AccessibilityService() {
         @Volatile
         var pendingTaskTimeMs: Long = 0L
 
-        @Volatile
-        var taskStage: Int = 0
-
         fun scheduleYouTubeAutoPlay() {
             pendingTaskType = "youtube_play"
             pendingText = ""
-            taskStage = 0
             pendingTaskTimeMs = System.currentTimeMillis()
         }
 
         fun scheduleWhatsAppSend(message: String) {
             pendingTaskType = "whatsapp_send"
             pendingText = message
-            taskStage = 0
-            pendingTaskTimeMs = System.currentTimeMillis()
-        }
-
-        fun scheduleWhatsAppStatusPost() {
-            pendingTaskType = "whatsapp_status"
-            pendingText = ""
-            taskStage = 0
-            pendingTaskTimeMs = System.currentTimeMillis()
-        }
-
-        fun scheduleInstagramFollow(username: String) {
-            pendingTaskType = "instagram_follow"
-            pendingText = username
-            taskStage = 0
             pendingTaskTimeMs = System.currentTimeMillis()
         }
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var lastStepMs = 0L
+    private var lastSnapshotNodes: List<AccessibilityNodeInfo> = emptyList()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -71,6 +56,14 @@ class MaxAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
     }
 
+    fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun openRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+
+    fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+
     fun triggerSplitScreen(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
@@ -79,12 +72,65 @@ class MaxAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Screen ko kisi bhi disha mein swipe/scroll karta hai ("down", "up", "left", "right")
+     */
+    fun performSwipeDirection(direction: String, customYFraction: Float = 0.55f): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val cy = (h * customYFraction).coerceIn(100f, h - 100f)
+
+        val path = Path()
+        when (direction.lowercase()) {
+            "down", "neeche" -> {
+                // Neeche ka content dekhne ke liye upar swipe
+                path.moveTo(w * 0.5f, h * 0.72f)
+                path.lineTo(w * 0.5f, h * 0.28f)
+            }
+            "up", "upar" -> {
+                // Upar ka content dekhne ke liye neeche swipe
+                path.moveTo(w * 0.5f, h * 0.28f)
+                path.lineTo(w * 0.5f, h * 0.72f)
+            }
+            "left", "right_items" -> {
+                // Right side mein chhupe icons (jaise Share sheet apps) lane ke liye left swipe
+                path.moveTo(w * 0.85f, cy)
+                path.lineTo(w * 0.15f, cy)
+            }
+            "right", "left_items" -> {
+                path.moveTo(w * 0.15f, cy)
+                path.lineTo(w * 0.85f, cy)
+            }
+            else -> {
+                path.moveTo(w * 0.5f, h * 0.70f)
+                path.lineTo(w * 0.5f, h * 0.30f)
+            }
+        }
+
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    /**
+     * Screen ke kisi bhi exact (x, y) pixel par tap karta hai
+     */
+    fun tapAtCoordinates(x: Float, y: Float): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val task = pendingTaskType
         if (task.isEmpty()) return
 
         val now = System.currentTimeMillis()
-        if (now - pendingTaskTimeMs > 18000L) {
+        if (now - pendingTaskTimeMs > 15000L) {
             pendingTaskType = ""
             return
         }
@@ -93,182 +139,115 @@ class MaxAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
 
-        when (task) {
-            "youtube_play" -> {
-                if (pkg.contains("youtube", ignoreCase = true) && now - pendingTaskTimeMs > 1400L) {
-                    lastStepMs = now
-                    if (clickFirstYouTubeVideo(root)) {
-                        pendingTaskType = ""
-                    }
-                }
-            }
-            "whatsapp_send" -> {
-                if (pkg.contains("whatsapp", ignoreCase = true) && now - pendingTaskTimeMs > 1100L) {
-                    lastStepMs = now
-                    if (performWhatsAppSend(root, pendingText)) {
-                        pendingTaskType = ""
-                    }
-                }
-            }
-            "whatsapp_status" -> {
-                lastStepMs = now
-                handleWhatsAppStatusFlow(root, pkg)
-            }
-            "instagram_follow" -> {
-                if (pkg.contains("instagram", ignoreCase = true)) {
-                    lastStepMs = now
-                    handleInstagramFollowFlow(root, pendingText)
-                }
-            }
-        }
-    }
-
-    // ==================== 1. WhatsApp Status Auto-Post Flow ====================
-    private fun handleWhatsAppStatusFlow(root: AccessibilityNodeInfo, pkg: String) {
-        if (!pkg.contains("whatsapp", ignoreCase = true)) {
-            // Stage 0: Gallery / Photos par Share button dabao
-            val shareBtn = findNodeByTextOrDesc(root, listOf("Share", "शेयर", "Send"))
-            if (shareBtn != null) {
-                clickNodeOrParent(shareBtn)
-                taskStage = 1
-                return
-            }
-            // Stage 1: Share sheet mein WhatsApp par tap karo
-            val waOption = findNodeByTextOrDesc(root, listOf("WhatsApp"))
-            if (waOption != null) {
-                clickNodeOrParent(waOption)
-                taskStage = 2
-            }
-        } else {
-            // WhatsApp khul chuka hai -> "My status" par tap karo
-            val myStatus = findNodeByTextOrDesc(root, listOf("My status", "मेरा स्टेटस", "Status"))
-            if (myStatus != null) {
-                clickNodeOrParent(myStatus)
-                handler.postDelayed({
-                    val fresh = rootInActiveWindow ?: return@postDelayed
-                    val send = findSendButton(fresh) ?: findNodeByTextOrDesc(fresh, listOf("Send", "Next", "भेजें"))
-                    if (send != null) {
-                        clickNodeOrParent(send)
-                    }
-                }, 900L)
+        if (task == "youtube_play" && pkg.contains("youtube", ignoreCase = true)) {
+            if (now - pendingTaskTimeMs < 1400L) return
+            lastStepMs = now
+            if (clickFirstYouTubeVideo(root)) {
                 pendingTaskType = ""
-                return
             }
-            val sendBtn = findSendButton(root)
-            if (sendBtn != null) {
-                clickNodeOrParent(sendBtn)
+        } else if (task == "whatsapp_send" && pkg.contains("whatsapp", ignoreCase = true)) {
+            if (now - pendingTaskTimeMs < 1100L) return
+            lastStepMs = now
+            if (performWhatsAppSend(root, pendingText)) {
                 pendingTaskType = ""
             }
         }
     }
 
-    // ==================== 2. Instagram Search & Follow Flow ====================
-    private fun handleInstagramFollowFlow(root: AccessibilityNodeInfo, query: String) {
-        when (taskStage) {
-            0 -> {
-                // Bottom bar mein Search / Explore tab dabao
-                val searchTab = findNodeByTextOrDesc(root, listOf("Search and explore", "Search", "Explore"))
-                if (searchTab != null) {
-                    clickNodeOrParent(searchTab)
-                    taskStage = 1
-                }
-            }
-            1 -> {
-                // Search EditText box dhoondho ya tap karo
-                val edit = findEditText(root)
-                if (edit != null) {
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
-                    }
-                    edit.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    edit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                    taskStage = 2
-                } else {
-                    val searchBar = findNodeByTextOrDesc(root, listOf("Search"))
-                    if (searchBar != null) clickNodeOrParent(searchBar)
-                }
-            }
-            2 -> {
-                // Search results mein pehle matching user par tap karo
-                val firstWord = query.split(" ").firstOrNull().orEmpty()
-                val userNode = findNodeByTextOrDesc(root, listOf(query, firstWord))
-                if (userNode != null && !userNode.className.toString().contains("EditText")) {
-                    clickNodeOrParent(userNode)
-                    taskStage = 3
-                }
-            }
-            3 -> {
-                // Profile page par "Follow" button par tap karo
-                val followBtn = findNodeByTextOrDesc(root, listOf("Follow", "फ़ॉलो करें"))
-                if (followBtn != null) {
-                    val txt = followBtn.text?.toString().orEmpty()
-                    if (!txt.equals("Following", ignoreCase = true) && !txt.equals("Requested", ignoreCase = true)) {
-                        clickNodeOrParent(followBtn)
-                    }
-                    pendingTaskType = ""
-                }
-            }
-        }
-    }
-
-    // ==================== 3. Universal AI Screen Agent (Koi Bhi App) ====================
-    private var lastSnapshotNodes: List<AccessibilityNodeInfo> = emptyList()
-
-    fun captureInteractiveScreenSnapshot(): String {
+    // ==================== Spatial AI Vision Screen Map ====================
+    fun captureSpatialScreenMap(): String {
         val root = rootInActiveWindow ?: return ""
+        val dm = resources.displayMetrics
         val nodes = mutableListOf<AccessibilityNodeInfo>()
-        collectInteractiveNodes(root, nodes)
+        collectMeaningfulNodes(root, nodes)
         lastSnapshotNodes = nodes
 
         val sb = StringBuilder()
-        sb.append("App: ").append(root.packageName ?: "unknown").append("\n")
+        sb.append("ScreenSize: ").append(dm.widthPixels).append("x").append(dm.heightPixels).append("\n")
+        sb.append("ActiveApp: ").append(root.packageName ?: "unknown").append("\n")
+
+        val rect = Rect()
         for (i in nodes.indices) {
             val n = nodes[i]
+            n.getBoundsInScreen(rect)
             val cls = n.className?.toString()?.substringAfterLast('.') ?: "View"
             val t = n.text?.toString()?.trim().orEmpty()
             val d = n.contentDescription?.toString()?.trim().orEmpty()
-            val label = if (t.isNotEmpty()) t else d
+            val label = when {
+                t.isNotEmpty() && d.isNotEmpty() && t != d -> "$t ($d)"
+                t.isNotEmpty() -> t
+                else -> d
+            }
             sb.append("[").append(i).append("] ")
                 .append(cls)
-                .append(" | text=\"").append(label.take(60)).append("\"")
-                .append(" | editable=").append(n.isEditable)
-                .append(" | clickable=").append(n.isClickable)
+                .append(" | label=\"").append(label.take(70)).append("\"")
+                .append(" | center=(").append(rect.centerX()).append(",").append(rect.centerY()).append(")")
+                .append(" | bounds=[").append(rect.left).append(",").append(rect.top).append(",").append(rect.right).append(",").append(rect.bottom).append("]")
+                .append(" | click=").append(n.isClickable)
+                .append(" | edit=").append(n.isEditable)
+                .append(" | scroll=").append(n.isScrollable)
                 .append("\n")
         }
         return sb.toString()
     }
 
-    fun executeSnapshotAction(op: String, nodeId: Int, text: String): Boolean {
-        if (op == "back") {
-            return performGlobalAction(GLOBAL_ACTION_BACK)
-        }
-        val list = lastSnapshotNodes
-        if (nodeId < 0 || nodeId >= list.size) return false
-        val node = list[nodeId]
-
-        return when (op) {
-            "click" -> clickNodeOrParent(node)
-            "type" -> {
-                clickNodeOrParent(node)
-                val args = Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+    fun executeVisionStep(op: String, nodeId: Int, text: String, x: Float, y: Float, swipeDir: String): Boolean {
+        return when (op.lowercase()) {
+            "click" -> {
+                val list = lastSnapshotNodes
+                if (nodeId in list.indices) {
+                    val node = list[nodeId]
+                    if (clickNodeOrParent(node)) return true
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (r.centerX() > 0 && r.centerY() > 0) {
+                        return tapAtCoordinates(r.centerX().toFloat(), r.centerY().toFloat())
+                    }
                 }
-                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (x > 0f && y > 0f) tapAtCoordinates(x, y) else false
             }
+            "tap_xy" -> {
+                if (x > 0f && y > 0f) tapAtCoordinates(x, y) else false
+            }
+            "type" -> {
+                val list = lastSnapshotNodes
+                val targetNode = if (nodeId in list.indices) list[nodeId] else findEditText(rootInActiveWindow ?: return false)
+                if (targetNode != null) {
+                    clickNodeOrParent(targetNode)
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                    }
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                } else {
+                    false
+                }
+            }
+            "swipe" -> {
+                val yFrac = if (y > 0f) (y / resources.displayMetrics.heightPixels.toFloat()) else 0.55f
+                performSwipeDirection(swipeDir.ifBlank { "down" }, yFrac)
+            }
+            "back" -> goBack()
+            "home" -> goHome()
             else -> false
         }
     }
 
-    private fun collectInteractiveNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || out.size >= 45) return
+    private fun collectMeaningfulNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || out.size >= 60) return
         val t = node.text?.toString()?.trim().orEmpty()
         val d = node.contentDescription?.toString()?.trim().orEmpty()
-        if ((node.isClickable || node.isEditable) && (t.isNotEmpty() || d.isNotEmpty() || node.isEditable)) {
+        val isUseful = node.isClickable || node.isEditable || node.isScrollable || t.isNotEmpty() || d.isNotEmpty()
+
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val onScreen = rect.width() > 4 && rect.height() > 4 && rect.bottom > 0 && rect.right > 0
+
+        if (isUseful && onScreen) {
             out.add(node)
         }
         for (i in 0 until node.childCount) {
-            collectInteractiveNodes(node.getChild(i), out)
+            collectMeaningfulNodes(node.getChild(i), out)
         }
     }
 
@@ -276,11 +255,11 @@ class MaxAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return ""
         val lines = LinkedHashSet<String>()
         collectTextNodes(root, lines)
-        return lines.take(25).joinToString(". ")
+        return lines.take(28).joinToString(". ")
     }
 
     private fun collectTextNodes(node: AccessibilityNodeInfo?, out: MutableSet<String>) {
-        if (node == null || out.size >= 25) return
+        if (node == null || out.size >= 28) return
         val t = node.text?.toString()?.trim().orEmpty()
         val d = node.contentDescription?.toString()?.trim().orEmpty()
         if (t.length in 2..120) out.add(t)
@@ -291,29 +270,10 @@ class MaxAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findNodeByTextOrDesc(root: AccessibilityNodeInfo, keywords: List<String>): AccessibilityNodeInfo? {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            val t = node.text?.toString()?.trim().orEmpty()
-            val d = node.contentDescription?.toString()?.trim().orEmpty()
-            for (kw in keywords) {
-                if (kw.isNotBlank() && (t.contains(kw, ignoreCase = true) || d.contains(kw, ignoreCase = true))) {
-                    return node
-                }
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        return null
-    }
-
     private fun clickNodeOrParent(node: AccessibilityNodeInfo?): Boolean {
         var cur = node
         var depth = 0
-        while (cur != null && depth < 5) {
+        while (cur != null && depth < 6) {
             if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true
             }
