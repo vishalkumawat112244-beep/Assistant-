@@ -228,9 +228,6 @@ class MaxBrain(private val context: Context) {
         return null
     }
 
-    /**
-     * Screen par likhe text ko samajh kar chhoti Hindi line mein sunane layak banata hai
-     */
     fun summarizeScreenTextInHindi(rawScreenText: String): String {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return "बॉस, स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
@@ -456,6 +453,7 @@ Examples:
                 put("messages", messages)
                 put("temperature", 0.3)
             }
+
             val req = Request.Builder()
                 .url(chatUrl)
                 .addHeader("Authorization", "Bearer $apiKey")
@@ -493,9 +491,6 @@ Examples:
         )
     }
 
-    /**
-     * Autonomous Screen Observer-Thinker: Screen ka layout + switch states + X,Y coordinates dekh kar khud action leta hai
-     */
     fun decideNextVisionStep(goal: String, spatialScreenMap: String, historyLog: String, stepNum: Int): JSONObject? {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return null
@@ -533,7 +528,7 @@ SIRF valid JSON return karo (bina markdown ke):
 }
 
 Important Rules:
-1. Settings/Bluetooth/Wi-Fi toggle switches ke liye: agar switch_checked pehle se desired state mein hai toh op="done", done=true kar do. Warna Switch node ya uski row ke center (x, y) par op="tap_xy" do (finger tap se Realme UI switch 100% toggle hota hai).
+1. Settings/Bluetooth/Wi-Fi toggle switches ke liye: agar switch_checked pehle se desired state mein hai toh op="done", done=true kar do. Warna Switch node ya uski row ke center (x, y) par op="tap_xy" do (finger tap se Realme UI switch toggle hota hai).
 2. Share Sheet par WhatsApp Status lagane ke liye:
    - Step A: Agar Gallery mein photo khuli hai toh "Share" button par tap karo.
    - Step B: Agar Share Sheet khuli hai aur "WhatsApp" abhi nahi dikh raha (sirf Quick Share, Gmail dikh rahe hain), toh neeche wali apps row ke y coordinate par op="swipe", swipe_dir="left" karo.
@@ -692,7 +687,7 @@ Important Rules:
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioFormat.CONTENT_TYPE_SPEECH)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
 
         val format = AudioFormat.Builder()
