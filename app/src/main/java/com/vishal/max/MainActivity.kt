@@ -368,7 +368,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FeaturesTab() {
         val commands = listOf(
-            "\"Hey Siri\" -> Chulbule andaaz mein Max jagana (fast response)",
+            "\"Hey Siri\" -> Turant beep ke saath fast voice command",
             "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein bolkar sunana",
             "\"Bluetooth on karo / Wi-Fi on karo\" -> Smart toggle se seedha switch ON/OFF",
             "\"Koi bhi nayi app open karo\" -> Installed apps list se turant open",
@@ -466,11 +466,6 @@ class MainActivity : ComponentActivity() {
         )
     }
 }
-
-// =====================================================================
-//  Foreground Service (Trusted Accessibility Overlay + MaxAgent Stop)
-// =====================================================================
-
 class MaxService : Service() {
 
     companion object {
@@ -551,7 +546,7 @@ class MaxService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(CHANNEL_ID, "Max Service", NotificationManager.IMPORTANCE_LOW)
             ch.setSound(null, null)
-         nm.createNotificationChannel(ch)
+            nm.createNotificationChannel(ch)
             builder = Notification.Builder(this, CHANNEL_ID)
         } else {
             builder = Notification.Builder(this)
@@ -664,12 +659,12 @@ class MaxService : Service() {
         activeJob = scope.launch {
             try {
                 showEdgeGlow(false)
-                updateNotif("Max sunne ke liye taiyar hai...")
-
-                brain.speakGreeting()
-
                 updateNotif("Max sun raha hai... boliye Boss")
-                val wavBytes = wakeEngine.recordCommandAudio(6500L)
+                withContext(Dispatchers.IO) {
+                    brain.playInstantWakeBeep()
+                }
+
+                val wavBytes = wakeEngine.recordCommandAudio(3800L)
 
                 if (wavBytes == null) {
                     lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
@@ -678,8 +673,8 @@ class MaxService : Service() {
                 }
 
                 showEdgeGlow(true)
-                lastDebugStatus.value = "Groq soch raha hai..."
-                updateNotif("Max soch raha hai...")
+                lastDebugStatus.value = "Max kaam kar raha hai..."
+                updateNotif("Max kaam kar raha hai...")
 
                 val pastContext = memory.buildPromptContext()
                 val decision = brain.thinkWithGroqAudio(wavBytes, pastContext)
@@ -696,7 +691,7 @@ class MaxService : Service() {
                         ExecutionOutcome("Error: ${e.message ?: "failed"}")
                     }
                 }
-                val finalReply = (outcome.spokenOverride ?: decision.reply).ifBlank { "ठीक है बॉस!" }
+                val finalReply = (outcome.spokenOverride ?: decision.reply).ifBlank { "हो गया बॉस!" }
 
                 try {
                     memory.saveTurn(decision.userSaid, outcome.actionLog, finalReply)
@@ -729,8 +724,6 @@ class MaxService : Service() {
         hideEdgeGlow()
         running.value = false
         scope.cancel()
-      super.onDestroy()
+        super.onDestroy()
     }
 }
-
-    
