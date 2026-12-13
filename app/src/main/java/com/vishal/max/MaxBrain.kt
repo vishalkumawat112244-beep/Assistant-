@@ -215,6 +215,7 @@ class MaxBrain(private val context: Context) {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return "बॉस, स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
 
+        val models = fetchAvailableGroqChatModels(apiKey)
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
@@ -236,7 +237,7 @@ class MaxBrain(private val context: Context) {
         }
 
         val payload = JSONObject().apply {
-            put("model", "llama-3.1-8b-instant")
+            put("model", models.firstOrNull() ?: "llama-3.1-8b-instant")
             put("messages", messages)
             put("temperature", 0.3)
         }
@@ -268,6 +269,7 @@ class MaxBrain(private val context: Context) {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return "{\"action\":\"fail\",\"reason\":\"API key missing\"}"
 
+        val models = fetchAvailableGroqChatModels(apiKey)
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
@@ -277,42 +279,48 @@ class MaxBrain(private val context: Context) {
             .addPathSegment("completions")
             .build()
 
-        val messages = JSONArray().apply {
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", prompt)
-            })
-        }
-
-        val payload = JSONObject().apply {
-            put("model", "llama-3.3-70b-versatile")
-            put("messages", messages)
-            put("temperature", 0.0)
-            put("response_format", JSONObject().apply { put("type", "json_object") })
-        }
-
-        val req = Request.Builder()
-            .url(chatUrl)
-            .addHeader("Authorization", "Bearer $apiKey")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        return try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return "{\"action\":\"fail\",\"reason\":\"HTTP ${resp.code}\"}"
-                }
-                val raw = resp.body?.string().orEmpty()
-                JSONObject(raw).optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content", "")
-                    .orEmpty()
-                    .trim()
+        var lastCode = 0
+        for (modelName in models.take(4)) {
+            val messages = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", prompt)
+                })
             }
-        } catch (e: Exception) {
-            "{\"action\":\"fail\",\"reason\":\"${e.message ?: "net_error"}\"}"
+
+            val payload = JSONObject().apply {
+                put("model", modelName)
+                put("messages", messages)
+                put("temperature", 0.0)
+                put("response_format", JSONObject().apply { put("type", "json_object") })
+            }
+
+            val req = Request.Builder()
+                .url(chatUrl)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastCode = resp.code
+                    } else {
+                        val raw = resp.body?.string().orEmpty()
+                        val content = JSONObject(raw).optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content", "")
+                            .orEmpty()
+                            .trim()
+                        if (content.isNotEmpty()) return content
+                    }
+                }
+            } catch (e: Exception) {
+                return "{\"action\":\"fail\",\"reason\":\"${e.message ?: "net_error"}\"}"
+            }
         }
+        return "{\"action\":\"fail\",\"reason\":\"HTTP $lastCode\"}"
     }
 
     private fun fetchAvailableGroqChatModels(apiKey: String): List<String> {
