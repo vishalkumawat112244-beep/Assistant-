@@ -25,7 +25,6 @@ data class ExecutionOutcome(
 
 class MaxActionExecutor(private val context: Context) {
 
-    // Installed apps ki cache taaki koi bhi nayi ya purani app 0.05 second mein turant khule
     private var cachedAppLabels: Map<String, String>? = null
     private var lastCacheTimeMs: Long = 0L
 
@@ -112,31 +111,28 @@ class MaxActionExecutor(private val context: Context) {
                 autoToggleConnectivity(
                     panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS,
                     featureName = "Wi-Fi",
-                    desiredState = tgt.lowercase(),
-                    brain = brain
+                    desiredState = tgt.lowercase()
                 )
             )
             "bluetooth" -> ExecutionOutcome(
                 autoToggleConnectivity(
                     panelAction = Settings.ACTION_BLUETOOTH_SETTINGS,
                     featureName = "Bluetooth",
-                    desiredState = tgt.lowercase(),
-                    brain = brain
+                    desiredState = tgt.lowercase()
                 )
             )
             "mobile_data" -> ExecutionOutcome(
                 autoToggleConnectivity(
                     panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS,
                     featureName = "Mobile Data",
-                    desiredState = tgt.lowercase().ifBlank { "on" },
-                    brain = brain
+                    desiredState = tgt.lowercase().ifBlank { "on" }
                 )
             )
             "volume" -> ExecutionOutcome(adjustVolume(tgt.lowercase() != "down"))
             "open_app" -> ExecutionOutcome(openApp(tgt))
-            "split_screen" -> ExecutionOutcome(openSplitScreen(tgt))
+            "split_screen" -> ExecutionOutcome(openSplitScreen(tgt, brain))
             "youtube_play", "youtube_search" -> ExecutionOutcome(playOnYouTube(tgt))
-            "screen_agent" -> ExecutionOutcome(runAutonomousScreenAgent(tgt, extra, brain))
+            "screen_agent" -> runAutonomousAgentLoop(tgt, brain)
             "google_search" -> ExecutionOutcome(searchOnGoogle(tgt))
             "call" -> ExecutionOutcome(callContactOrNumber(tgt))
             "whatsapp" -> ExecutionOutcome(sendWhatsApp(tgt, extra))
@@ -168,11 +164,13 @@ class MaxActionExecutor(private val context: Context) {
         return ExecutionOutcome("Screen text: $rawText", hindiSummary)
     }
 
+    /**
+     * Settings page khol kar seedha right-side switch (x = width * 0.88) par finger tap karta hai
+     */
     private suspend fun autoToggleConnectivity(
         panelAction: String,
         featureName: String,
-        desiredState: String,
-        brain: MaxBrain
+        desiredState: String
     ): String {
         val wantOn = desiredState != "off"
         try {
@@ -185,14 +183,11 @@ class MaxActionExecutor(private val context: Context) {
         }
 
         val svc = MaxAccessibilityService.instance ?: return "$featureName panel khola"
-        delay(1000L)
+        delay(1300L)
 
-        val goal = if (wantOn) {
-            "$featureName ka toggle switch ON karo: pehle dekho switch_checked=true hai kya, agar false hai toh '$featureName' row ke right side wale switch (x = ScreenWidth * 0.85, y = row center Y) par tap_xy karo"
-        } else {
-            "$featureName ka toggle switch OFF karo: pehle dekho switch_checked=false hai kya, agar true hai toh '$featureName' row ke right side wale switch (x = ScreenWidth * 0.85, y = row center Y) par tap_xy karo"
+        withContext(Dispatchers.Main) {
+            svc.toggleSettingSwitchByLabel(featureName, wantOn)
         }
-        runAutonomousScreenAgent(goal, expectedPackage = "", brain = brain, maxSteps = 2)
         return "$featureName ${if (wantOn) "ON" else "OFF"} kiya"
     }
 
@@ -283,7 +278,10 @@ class MaxActionExecutor(private val context: Context) {
         return null
     }
 
-    private suspend fun openSplitScreen(targetPair: String): String {
+    /**
+     * Recents menu + 3-dots -> Split Screen ke zariye 2 apps ek saath kholta hai
+     */
+    private suspend fun openSplitScreen(targetPair: String, brain: MaxBrain): String {
         val parts = targetPair.split("|", ",", " and ", " aur ").map { it.trim() }.filter { it.isNotEmpty() }
         val app1 = parts.getOrElse(0) { "instagram" }
         val app2 = parts.getOrElse(1) { "whatsapp" }
@@ -297,36 +295,38 @@ class MaxActionExecutor(private val context: Context) {
         }
 
         openApp(app1)
-        delay(1400L)
-        svc.performThreeFingerSplitGesture()
+        delay(1600L)
+        withContext(Dispatchers.Main) {
+            svc.openRecents()
+        }
+        delay(1100L)
+        runAutonomousAgentLoop(
+            goal = "App card ke upar 3-dots menu dabakar 'Split screen' option par click karo",
+            brain = brain,
+            maxSteps = 4
+        )
         delay(900L)
         openApp(app2)
         return "$app1 aur $app2 Split Screen mein khole"
     }
 
-    private suspend fun runAutonomousScreenAgent(
+    /**
+     * 15-Step Generic Autonomous Agent Loop (Observe -> Think -> Act -> Repeat)
+     */
+    private suspend fun runAutonomousAgentLoop(
         goal: String,
-        expectedPackage: String,
         brain: MaxBrain,
-        maxSteps: Int = 7
-    ): String {
+        maxSteps: Int = 15
+    ): ExecutionOutcome {
         val svc = MaxAccessibilityService.instance
-            ?: return "Accessibility service active nahi hai Boss"
+            ?: return ExecutionOutcome(
+                "Accessibility service active nahi hai Boss",
+                "बॉस, स्क्रीन कंट्रोल के लिए एक्सेसिबिलिटी परमिशन ऑन करें।"
+            )
 
-        if (expectedPackage.isNotBlank()) {
-            for (waitTry in 1..6) {
-                val curPkg = withContext(Dispatchers.Main) { svc.getCurrentPackageName() }
-                if (curPkg.contains(expectedPackage, ignoreCase = true)) {
-                    delay(600L)
-                    break
-                }
-                delay(400L)
-            }
-        } else {
-            delay(400L)
-        }
-
+        delay(800L)
         val history = mutableListOf<String>()
+
         for (step in 1..maxSteps) {
             val map = withContext(Dispatchers.Main) {
                 svc.captureSpatialScreenMap()
@@ -348,8 +348,19 @@ class MaxActionExecutor(private val context: Context) {
 
             history.add("Step $step: $thought ($op)")
 
+            if (op == "ask_confirm") {
+                val question = text.ifBlank { "बॉस, क्या मैं इस एक्शन को आगे बढ़ाऊँ?" }
+                return ExecutionOutcome("Safety pause: $thought", question)
+            }
+
             if (op == "done" || done) {
-                return "Screen task poora: $thought"
+                return ExecutionOutcome("Agent loop poora ($step steps): $thought")
+            }
+
+            if (op == "open_app" && text.isNotBlank()) {
+                openApp(text)
+                delay(1600L)
+                continue
             }
 
             withContext(Dispatchers.Main) {
@@ -357,20 +368,21 @@ class MaxActionExecutor(private val context: Context) {
             }
             delay(1100L)
         }
-        return "Screen par '$goal' execute kiya"
+        return ExecutionOutcome("Screen par '$goal' execute kiya")
     }
 
-    private fun playOnYouTube(query: String): String {
+    /**
+     * YouTube search khol kar Sponsored Ads ko scroll karke asli video play karta hai
+     */
+    private suspend fun playOnYouTube(query: String): String {
         if (query.isBlank()) return openApp("youtube")
-        MaxAccessibilityService.scheduleYouTubeAutoPlay()
         val intent = Intent(Intent.ACTION_SEARCH).apply {
             setPackage("com.google.android.youtube")
             putExtra(SearchManager.QUERY, query)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        return try {
+        try {
             context.startActivity(intent)
-            "YouTube par '$query' play kiya"
         } catch (_: Exception) {
             val web = Intent(
                 Intent.ACTION_VIEW,
@@ -379,8 +391,22 @@ class MaxActionExecutor(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(web)
-            "YouTube search khola"
+            return "YouTube search khola"
         }
+
+        val svc = MaxAccessibilityService.instance ?: return "YouTube par '$query' search kiya"
+        delay(2200L)
+
+        for (attempt in 1..4) {
+            val res = withContext(Dispatchers.Main) {
+                svc.clickRealYouTubeVideoOrScroll()
+            }
+            if (res == "played") {
+                return "YouTube par '$query' play kiya"
+            }
+            delay(1000L)
+        }
+        return "YouTube par '$query' search kiya"
     }
 
     private fun searchOnGoogle(query: String): String {
