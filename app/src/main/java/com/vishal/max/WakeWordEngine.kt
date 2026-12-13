@@ -67,7 +67,6 @@ class WakeWordEngine(
             return destDir
         }
 
-        // 1. Pehle APK ke assets mein kisi bhi folder/subfolder mein dhoondho
         val assetFolder = findModelInAssets("")
         if (assetFolder != null) {
             destDir.deleteRecursively()
@@ -78,7 +77,6 @@ class WakeWordEngine(
             }
         }
 
-        // 2. Agar APK assets mein model nahi hai to ek baar auto-download karke save karo (offline forever)
         MaxService.lastDebugStatus.value = "Offline wake-word model download ho raha hai (1 baar)..."
         val zipFile = File(context.cacheDir, "vosk_en_in.zip")
         try {
@@ -100,7 +98,6 @@ class WakeWordEngine(
                 var entry = zis.nextEntry
                 while (entry != null) {
                     val name = entry.name
-                    // Strip top-level folder name (vosk-model-small-en-in-0.4/...)
                     val slashIdx = name.indexOf('/')
                     val relPath = if (slashIdx >= 0) name.substring(slashIdx + 1) else name
                     if (relPath.isNotEmpty()) {
@@ -181,7 +178,8 @@ class WakeWordEngine(
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            val bufSize = maxOf(minBuf, 4096)
+            // Chhota buffer (2048) taaki partial result bina delay ke 100ms mein mile
+            val bufSize = maxOf(minBuf, 2048)
 
             while (shouldListenWake) {
                 var recorder: AudioRecord? = null
@@ -196,7 +194,7 @@ class WakeWordEngine(
                     )
                     if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                         recorder.release()
-                        Thread.sleep(400L)
+                        Thread.sleep(300L)
                         continue
                     }
 
@@ -214,7 +212,7 @@ class WakeWordEngine(
                             val jsonStr = if (accepted) recognizer.result else recognizer.partialResult
                             if (isHeySiriMatched(jsonStr)) {
                                 val now = System.currentTimeMillis()
-                                if (now - lastTriggerMs > 2000L) {
+                                if (now - lastTriggerMs > 1800L) {
                                     lastTriggerMs = now
                                     shouldListenWake = false
                                     onWakeDetected()
@@ -222,17 +220,18 @@ class WakeWordEngine(
                                 }
                             }
                             resetCounter++
-                            if (resetCounter > 120) {
+                            // 450 chunks (~30s) par reset taaki bolte waqt beech mein word na kate
+                            if (resetCounter > 450) {
                                 resetCounter = 0
                                 recognizer.reset()
                             }
                         } else {
-                            Thread.sleep(50L)
+                            Thread.sleep(30L)
                         }
                     }
                 } catch (_: Exception) {
                     try {
-                        Thread.sleep(400L)
+                        Thread.sleep(300L)
                     } catch (_: InterruptedException) {
                     }
                 } finally {
@@ -260,7 +259,7 @@ class WakeWordEngine(
     fun muteWhileSpeaking() {
         shouldListenWake = false
         try {
-            wakeThread?.join(350L)
+            wakeThread?.join(300L)
         } catch (_: Exception) {
         }
         wakeThread = null
@@ -282,12 +281,19 @@ class WakeWordEngine(
             val said = (obj.optString("partial", "") + " " + obj.optString("text", ""))
                 .lowercase()
                 .trim()
+            if (said.isEmpty()) return false
+            // Indian-English Vosk model ke saare phonetic variants jo "Hey Siri" bolne par bante hain
             said.contains("hey siri") ||
                 said.contains("hey sri") ||
                 said.contains("hey sree") ||
+                said.contains("hey series") ||
+                said.contains("hey city") ||
+                said.contains("hey see") ||
+                said.contains("hey she") ||
                 said.contains("he siri") ||
                 said.contains("a siri") ||
-                said.contains("siri")
+                said.contains("siri") ||
+                said.contains("sri")
         } catch (_: Exception) {
             false
         }
