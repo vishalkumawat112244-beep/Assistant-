@@ -18,26 +18,35 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 
+data class ExecutionOutcome(
+    val actionLog: String,
+    val spokenOverride: String? = null
+)
+
 class MaxActionExecutor(private val context: Context) {
 
-    suspend fun executeDecision(decision: BrainDecision, brain: MaxBrain): String {
+    suspend fun executeDecision(decision: BrainDecision, brain: MaxBrain): ExecutionOutcome {
         val steps = decision.steps
         if (steps.isEmpty()) {
             return executeSingle(decision.action, decision.target, decision.extra, brain)
         }
-        val results = mutableListOf<String>()
+        val logs = mutableListOf<String>()
+        var overrideReply: String? = null
         for (i in steps.indices) {
             val step = steps[i]
-            val res = executeSingle(step.action, step.target, step.extra, brain)
-            results.add(res)
+            val out = executeSingle(step.action, step.target, step.extra, brain)
+            logs.add(out.actionLog)
+            if (!out.spokenOverride.isNullOrBlank()) {
+                overrideReply = out.spokenOverride
+            }
             if (i < steps.size - 1) {
-                delay(1200L)
+                delay(1400L)
             }
         }
-        return results.joinToString(" -> ")
+        return ExecutionOutcome(logs.joinToString(" -> "), overrideReply)
     }
 
-    private suspend fun executeSingle(action: String, target: String, extra: String, brain: MaxBrain): String {
+    private suspend fun executeSingle(action: String, target: String, extra: String, brain: MaxBrain): ExecutionOutcome {
         val act = action.lowercase().trim()
         val tgt = target.trim()
 
@@ -45,68 +54,94 @@ class MaxActionExecutor(private val context: Context) {
             "nav_home" -> {
                 val svc = MaxAccessibilityService.instance
                 if (svc != null && svc.goHome()) {
-                    "Home screen par gaye"
+                    ExecutionOutcome("Home screen par gaye")
                 } else {
                     val home = Intent(Intent.ACTION_MAIN).apply {
                         addCategory(Intent.CATEGORY_HOME)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(home)
-                    "Home screen kholi"
+                    ExecutionOutcome("Home screen kholi")
                 }
             }
             "nav_back" -> {
                 val svc = MaxAccessibilityService.instance
-                if (svc != null && svc.goBack()) "Back kiya" else "Accessibility on karein Boss"
+                if (svc != null && svc.goBack()) ExecutionOutcome("Back kiya")
+                else ExecutionOutcome("Accessibility on karein Boss")
             }
             "nav_recents" -> {
                 val svc = MaxAccessibilityService.instance
-                if (svc != null && svc.openRecents()) "Recent apps khole" else "Accessibility on karein Boss"
+                if (svc != null && svc.openRecents()) ExecutionOutcome("Recent apps khole")
+                else ExecutionOutcome("Accessibility on karein Boss")
             }
             "scroll" -> {
                 val svc = MaxAccessibilityService.instance
                 if (svc != null && svc.performSwipeDirection(tgt.ifBlank { "down" })) {
-                    "Screen $tgt scroll ki"
+                    ExecutionOutcome("Screen $tgt scroll ki")
                 } else {
-                    "Accessibility on karein Boss"
+                    ExecutionOutcome("Accessibility on karein Boss")
                 }
             }
-            "wifi" -> autoToggleConnectivity(
-                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS,
-                featureName = "Wi-Fi",
-                desiredState = tgt.lowercase(),
-                brain = brain
+            "wifi" -> ExecutionOutcome(
+                autoToggleConnectivity(
+                    panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS,
+                    featureName = "Wi-Fi",
+                    desiredState = tgt.lowercase(),
+                    brain = brain
+                )
             )
-            "bluetooth" -> autoToggleConnectivity(
-                panelAction = Settings.ACTION_BLUETOOTH_SETTINGS,
-                featureName = "Bluetooth",
-                desiredState = tgt.lowercase(),
-                brain = brain
+            "bluetooth" -> ExecutionOutcome(
+                autoToggleConnectivity(
+                    panelAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+                    featureName = "Bluetooth",
+                    desiredState = tgt.lowercase(),
+                    brain = brain
+                )
             )
-            "mobile_data" -> autoToggleConnectivity(
-                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS,
-                featureName = "Mobile Data",
-                desiredState = tgt.lowercase().ifBlank { "on" },
-                brain = brain
+            "mobile_data" -> ExecutionOutcome(
+                autoToggleConnectivity(
+                    panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS,
+                    featureName = "Mobile Data",
+                    desiredState = tgt.lowercase().ifBlank { "on" },
+                    brain = brain
+                )
             )
-            "volume" -> adjustVolume(tgt.lowercase() != "down")
-            "open_app" -> openApp(tgt)
-            "split_screen" -> openSplitScreen(tgt, brain)
-            "youtube_play", "youtube_search" -> playOnYouTube(tgt)
-            "screen_agent" -> runSpatialVisionAgent(tgt, brain)
-            "google_search" -> searchOnGoogle(tgt)
-            "call" -> callContactOrNumber(tgt)
-            "whatsapp" -> sendWhatsApp(tgt, extra)
-            "torch" -> setTorch(tgt.lowercase() != "off")
-            "read_screen" -> readScreen()
-            "settings" -> openSettings()
-            else -> "Baatcheet"
+            "volume" -> ExecutionOutcome(adjustVolume(tgt.lowercase() != "down"))
+            "open_app" -> ExecutionOutcome(openApp(tgt))
+            "split_screen" -> ExecutionOutcome(openSplitScreen(tgt, brain))
+            "youtube_play", "youtube_search" -> ExecutionOutcome(playOnYouTube(tgt))
+            "screen_agent" -> ExecutionOutcome(runAutonomousScreenAgent(tgt, extra, brain))
+            "google_search" -> ExecutionOutcome(searchOnGoogle(tgt))
+            "call" -> ExecutionOutcome(callContactOrNumber(tgt))
+            "whatsapp" -> ExecutionOutcome(sendWhatsApp(tgt, extra))
+            "torch" -> ExecutionOutcome(setTorch(tgt.lowercase() != "off"))
+            "read_screen" -> readScreenAndSummarize(brain)
+            "settings" -> ExecutionOutcome(openSettings())
+            else -> ExecutionOutcome("Baatcheet")
         }
     }
 
-    /**
-     * Wi-Fi / Bluetooth setting khol kar Vision Agent se switch ko automatically ON ya OFF karwata hai
-     */
+    private suspend fun readScreenAndSummarize(brain: MaxBrain): ExecutionOutcome {
+        val svc = MaxAccessibilityService.instance
+            ?: return ExecutionOutcome(
+                "Accessibility permission band hai",
+                "बॉस, स्क्रीन पढ़ने के लिए एक बार एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।"
+            )
+        val rawText = withContext(Dispatchers.Main) {
+            svc.readCurrentScreenText()
+        }
+        if (rawText.isBlank()) {
+            return ExecutionOutcome(
+                "Screen par koi text nahi mila",
+                "बॉस, अभी इस स्क्रीन पर कोई पढ़ने लायक टेक्स्ट नहीं दिख रहा है।"
+            )
+        }
+        val hindiSummary = withContext(Dispatchers.IO) {
+            brain.summarizeScreenTextInHindi(rawText)
+        }
+        return ExecutionOutcome("Screen text: $rawText", hindiSummary)
+    }
+
     private suspend fun autoToggleConnectivity(
         panelAction: String,
         featureName: String,
@@ -124,13 +159,15 @@ class MaxActionExecutor(private val context: Context) {
         }
 
         val svc = MaxAccessibilityService.instance ?: return "$featureName panel khola"
-        delay(1100L)
+        // Settings screen load hone ka intezar
+        delay(1500L)
+
         val goal = if (wantOn) {
-            "$featureName ka toggle switch ON karo (agar pehle se checked=true ho toh kuchh mat karo aur done=true kar do)"
+            "$featureName ka toggle switch ON karo: agar switch_checked=true hai toh done=true karo, warna Switch ya '$featureName' row ke center (x,y) par tap_xy karo"
         } else {
-            "$featureName ka toggle switch OFF karo (agar pehle se checked=false ho toh kuchh mat karo aur done=true kar do)"
+            "$featureName ka toggle switch OFF karo: agar switch_checked=false hai toh done=true karo, warna Switch ya '$featureName' row ke center (x,y) par tap_xy karo"
         }
-        runSpatialVisionAgent(goal, brain, maxSteps = 2)
+        runAutonomousScreenAgent(goal, expectedPackage = "", brain = brain, maxSteps = 2)
         return "$featureName ${if (wantOn) "ON" else "OFF"} kiya"
     }
 
@@ -210,7 +247,7 @@ class MaxActionExecutor(private val context: Context) {
     }
 
     /**
-     * Realme UI / Android 14+ par Recents + Split Screen button ke zariye 2 apps ek saath kholta hai
+     * Realme UI par 3-finger swipe up gesture + Recents fallback se Split Screen kholta hai
      */
     private suspend fun openSplitScreen(targetPair: String, brain: MaxBrain): String {
         val parts = targetPair.split("|", ",", " and ", " aur ").map { it.trim() }.filter { it.isNotEmpty() }
@@ -222,31 +259,47 @@ class MaxActionExecutor(private val context: Context) {
             openApp(app1)
             delay(800L)
             openApp(app2)
-            return "Accessibility service active nahi hai Boss"
+            return "Accessibility service band hai Boss"
         }
 
-        // 1. Pehle dono apps ko recent history mein lao
-        openApp(app2)
-        delay(1100L)
+        // 1. Pehle app1 kholo aur poora load hone do
         openApp(app1)
-        delay(1200L)
+        delay(2200L)
 
-        // 2. Recents khol kar Vision Agent se Split Screen / Floating Window par click karwao
-        svc.openRecents()
-        delay(1100L)
-        runSpatialVisionAgent(
-            goal = "Current app ke upar 3-dots menu ya 'Split screen' button par click karke split screen chalu karo",
-            brain = brain,
-            maxSteps = 3
-        )
-        delay(900L)
+        // 2. Realme UI ka 3-finger swipe up gesture chalao (seedha Split Screen trigger karta hai)
+        svc.performThreeFingerSplitGesture()
+        delay(1400L)
+
+        // 3. Ab neeche app2 kholo
         openApp(app2)
         return "$app1 aur $app2 Split Screen mein khole"
     }
 
-    private suspend fun runSpatialVisionAgent(goal: String, brain: MaxBrain, maxSteps: Int = 7): String {
+    /**
+     * Autonomous Observe -> Think -> Act Loop (Target app khulne ka intezar karta hai aur har step ke baad screen re-check karta hai)
+     */
+    private suspend fun runAutonomousScreenAgent(
+        goal: String,
+        expectedPackage: String,
+        brain: MaxBrain,
+        maxSteps: Int = 8
+    ): String {
         val svc = MaxAccessibilityService.instance
             ?: return "Accessibility service active nahi hai Boss"
+
+        // Agar pehle koi specific app kholne ko kaha gaya hai toh uske screen par aane tak (4 sec tak) wait karo
+        if (expectedPackage.isNotBlank()) {
+            for (waitTry in 1..8) {
+                val curPkg = withContext(Dispatchers.Main) { svc.getCurrentPackageName() }
+                if (curPkg.contains(expectedPackage, ignoreCase = true)) {
+                    delay(900L)
+                    break
+                }
+                delay(500L)
+            }
+        } else {
+            delay(600L)
+        }
 
         val history = mutableListOf<String>()
         for (step in 1..maxSteps) {
@@ -277,7 +330,8 @@ class MaxActionExecutor(private val context: Context) {
             withContext(Dispatchers.Main) {
                 svc.executeVisionStep(op, nodeId, text, x, y, swipeDir)
             }
-            delay(1300L)
+            // Agli screen / animation load hone ke liye 1.6 sec ruko
+            delay(1600L)
         }
         return "Screen par '$goal' execute kiya"
     }
@@ -432,13 +486,6 @@ class MaxActionExecutor(private val context: Context) {
         return openApp("whatsapp")
     }
 
-    private fun readScreen(): String {
-        val svc = MaxAccessibilityService.instance
-            ?: return "Accessibility permission chalu nahi hai Boss"
-        val text = svc.readCurrentScreenText()
-        return if (text.isBlank()) "Screen par koi text nahi mila" else "Screen text: $text"
-    }
-
     private fun setTorch(on: Boolean): String {
         return try {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -447,7 +494,7 @@ class MaxActionExecutor(private val context: Context) {
             if (on) "Flashlight chalu ki" else "Flashlight band ki"
         } catch (_: Exception) {
             "Flashlight error"
-        }
+     }
     }
 
     private fun openSettings(): String {
@@ -458,3 +505,4 @@ class MaxActionExecutor(private val context: Context) {
         return "Settings kholi"
     }
 }
+ 
