@@ -64,7 +64,6 @@ class MaxBrain(private val context: Context) {
         currentTrack = null
     }
 
-    // Zero-latency crisp wake beep (0ms network wait so recording starts immediately!)
     fun playInstantWakeBeep() {
         try {
             val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
@@ -112,19 +111,21 @@ class MaxBrain(private val context: Context) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
+        // Pehle Hindi app names ("यूट्यूब", "वाट्सएप", "सौपसी") ko English mein badlo!
+        val normalized = normalizeHindiAppTerms(transcript)
+
         // 1. Instant local command check (0ms LLM delay)
-        val fast = tryFastLocalCommand(transcript)
+        val fast = tryFastLocalCommand(transcript, normalized)
         if (fast != null) {
             return@withContext fast
         }
 
-        // 2. Direct Autonomous Agent routing (skips extra planner LLM call -> saves 2-3 seconds!)
-        val normalizedGoal = normalizeHindiAppTerms(transcript)
-        val directStep = BrainStep("screen_agent", normalizedGoal, "")
+        // 2. Direct Autonomous Agent routing (ek hi fast loop mein poora kaam)
+        val directStep = BrainStep("screen_agent", normalized, "")
         return@withContext BrainDecision(
             userSaid = transcript,
             action = "screen_agent",
-            target = normalizedGoal,
+            target = normalized,
             extra = "",
             reply = "हो गया बॉस!",
             steps = listOf(directStep)
@@ -138,18 +139,27 @@ class MaxBrain(private val context: Context) {
             .replace("शॉपी", "Shopsy")
             .replace("मीशो", "Meesho")
             .replace("फ्लिपकार्ट", "Flipkart")
+            .replace("अमेज़न", "Amazon")
+            .replace("अमेजन", "Amazon")
             .replace("इंस्टाग्राम", "Instagram")
             .replace("वाट्सएप", "WhatsApp")
             .replace("व्हाट्सएप", "WhatsApp")
             .replace("यूट्यूब", "YouTube")
+            .replace("यूटूब", "YouTube")
             .replace("प्ले स्टोर", "Play Store")
             .replace("जाय जड़ अचीवर", "ZArchiver")
+            .replace("जेड अचीवर", "ZArchiver")
+            .replace("गैलरी", "Gallery")
+            .replace("कैमरा", "Camera")
+            .replace("सेटिंग्स", "Settings")
+            .replace("सेटिंग", "Settings")
+            .replace("क्रोम", "Chrome")
             .replace("ब्लेक", "Black")
             .replace("ब्लैक", "Black")
     }
 
-    private fun tryFastLocalCommand(spokenText: String): BrainDecision? {
-        val lower = spokenText.lowercase().trim()
+    private fun tryFastLocalCommand(originalText: String, normalizedText: String): BrainDecision? {
+        val lower = normalizedText.lowercase().trim()
             .replace(".", "")
             .replace(",", "")
             .replace("?", "")
@@ -158,50 +168,50 @@ class MaxBrain(private val context: Context) {
             lower.contains("follow") || lower.contains("status") || lower.contains("download") ||
             lower.contains("search") || lower.contains("और") || lower.contains("फिर") ||
             lower.contains("सर्च") || lower.contains("फॉलो") || lower.contains("सेम टैम") ||
-            lower.contains("एक साथ")
+            lower.contains("एक साथ") || lower.contains("कॉल") || lower.contains("call")
 
         if (!isMulti) {
             if (lower == "home" || lower == "home screen" || lower.contains("home par") || lower.contains("होम")) {
-                return BrainDecision(spokenText, "nav_home", "", "", "होम स्क्रीन आ गई बॉस!")
+                return BrainDecision(originalText, "nav_home", "", "", "होम स्क्रीन आ गई बॉस!")
             }
             if (lower == "back" || lower == "back karo" || lower.contains("peeche") || lower.contains("बैक") || lower.contains("पीछे")) {
-                return BrainDecision(spokenText, "nav_back", "", "", "बैक कर दिया बॉस!")
+                return BrainDecision(originalText, "nav_back", "", "", "बैक कर दिया बॉस!")
             }
             if (lower.contains("recent")) {
-                return BrainDecision(spokenText, "nav_recents", "", "", "रीसेंट ऐप्स खोल दिए बॉस!")
+                return BrainDecision(originalText, "nav_recents", "", "", "रीसेंट ऐप्स खोल दिए बॉस!")
             }
             if (lower.contains("scroll") || lower.contains("swipe") || lower.contains("स्क्रॉल")) {
                 val dir = when {
                     lower.contains("up") || lower.contains("upar") || lower.contains("ऊपर") -> "up"
                     else -> "down"
                 }
-                return BrainDecision(spokenText, "scroll", dir, "", "स्क्रॉल कर दिया बॉस!")
+                return BrainDecision(originalText, "scroll", dir, "", "स्क्रॉल कर दिया बॉस!")
             }
             if (lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("वाई-फाई") || lower.contains("वाईफाई")) {
                 val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
-                return BrainDecision(spokenText, "wifi", state, "", if (state == "on") "वाई-फाई ऑन कर दिया बॉस!" else "वाई-फाई बंद कर दिया बॉस!")
+                return BrainDecision(originalText, "wifi", state, "", if (state == "on") "वाई-फाई ऑन कर दिया बॉस!" else "वाई-फाई बंद कर दिया बॉस!")
             }
             if (lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) {
                 val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
-                return BrainDecision(spokenText, "bluetooth", state, "", if (state == "on") "ब्लूटूथ ऑन कर दिया बॉस!" else "ब्लूटूथ बंद कर दिया बॉस!")
+                return BrainDecision(originalText, "bluetooth", state, "", if (state == "on") "ब्लूटूथ ऑन कर दिया बॉस!" else "ब्लूटूथ बंद कर दिया बॉस!")
             }
             if (lower.contains("mobile data") || lower.contains("internet") || lower.contains("डेटा")) {
                 val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
-                return BrainDecision(spokenText, "mobile_data", state, "", "मोबाइल डेटा सेट कर दिया बॉस!")
+                return BrainDecision(originalText, "mobile_data", state, "", "मोबाइल डेटा सेट कर दिया बॉस!")
             }
             if (lower.contains("volume") || lower.contains("वॉल्यूम") || lower.contains("आवाज")) {
                 val dir = if (lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("कम")) "down" else "up"
-                return BrainDecision(spokenText, "volume", dir, "", "आवाज़ एडजस्ट कर दी बॉस!")
+                return BrainDecision(originalText, "volume", dir, "", "आवाज़ एडजस्ट कर दी बॉस!")
             }
             if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("टॉर्च") || lower.contains("फ्लैशलाइट")) {
                 val off = lower.contains("off") || lower.contains("band") || lower.contains("बंद")
-                return BrainDecision(spokenText, "torch", if (off) "off" else "on", "", if (off) "फ्लैशलाइट बंद कर दी बॉस!" else "फ्लैशलाइट जला दी बॉस!")
+                return BrainDecision(originalText, "torch", if (off) "off" else "on", "", if (off) "फ्लैशलाइट बंद कर दी बॉस!" else "फ्लैशलाइट जला दी बॉस!")
             }
             if (lower.contains("read screen") || lower.contains("screen padh") || lower.contains("screen par kya") || lower.contains("स्क्रीन") || lower.contains("पढ़")) {
-                return BrainDecision(spokenText, "read_screen", "", "", "")
+                return BrainDecision(originalText, "read_screen", "", "", "")
             }
             if (lower.contains("kholo") || lower.contains("open") || lower.contains("chalao") || lower.contains("खोलो") || lower.contains("चलाओ") || lower.contains("ओपन")) {
-                val cleanApp = normalizeHindiAppTerms(spokenText)
+                val cleanApp = normalizedText
                     .replace("open", "", true)
                     .replace("kholo", "", true)
                     .replace("chalao", "", true)
@@ -213,7 +223,7 @@ class MaxBrain(private val context: Context) {
                     .replace(".", "")
                     .trim()
                 if (cleanApp.length in 2..28) {
-                    return BrainDecision(spokenText, "open_app", cleanApp, "", "$cleanApp खोल दिया बॉस!")
+                    return BrainDecision(originalText, "open_app", cleanApp, "", "$cleanApp खोल दिया बॉस!")
                 }
             }
         }
@@ -397,7 +407,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("language", "hi")
             .addFormDataPart(
                 "prompt",
-                "Shopsy पर Black shoes सर्च करो, Meesho, Flipkart, ZArchiver ओपन करो, Instagram ओपन करके विशाल कुमावत को फॉलो करो, ब्लूटूथ ऑन करो, वाई-फाई ऑन करो, इस फोटो को व्हाट्सएप पर स्टेटस लगा दो, इंस्टाग्राम और व्हाट्सएप को एक साथ खोलो, यूट्यूब पर गाने चलाओ."
+                "Open YouTube, Open WhatsApp, Open Instagram, Shopsy पर Black shoes सर्च करो, Meesho, Flipkart, ZArchiver ओपन करो, ब्लूटूथ ऑन करो, वाई-फाई ऑन करो."
             )
             .build()
 
@@ -524,4 +534,3 @@ class MaxBrain(private val context: Context) {
         stopSpeaking()
     }
 }
-
