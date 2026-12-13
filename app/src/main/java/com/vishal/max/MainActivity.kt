@@ -729,6 +729,8 @@ class MaxService : Service() {
         hideEdgeGlow()
         running.value = false
         scope.cancel()
-        super.onDestroy()
+      super.onDestroy()
     }
+}
+
     
