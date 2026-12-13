@@ -71,12 +71,27 @@ class MaxActionExecutor(private val context: Context) {
                     "Accessibility on karein Boss"
                 }
             }
-            "wifi" -> openQuickPanel(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS, "Wi-Fi")
-            "bluetooth" -> openQuickPanel(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth")
-            "mobile_data" -> openQuickPanel(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS, "Mobile Data")
+            "wifi" -> autoToggleConnectivity(
+                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS,
+                featureName = "Wi-Fi",
+                desiredState = tgt.lowercase(),
+                brain = brain
+            )
+            "bluetooth" -> autoToggleConnectivity(
+                panelAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+                featureName = "Bluetooth",
+                desiredState = tgt.lowercase(),
+                brain = brain
+            )
+            "mobile_data" -> autoToggleConnectivity(
+                panelAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS,
+                featureName = "Mobile Data",
+                desiredState = tgt.lowercase().ifBlank { "on" },
+                brain = brain
+            )
             "volume" -> adjustVolume(tgt.lowercase() != "down")
             "open_app" -> openApp(tgt)
-            "split_screen" -> openSplitScreen(tgt)
+            "split_screen" -> openSplitScreen(tgt, brain)
             "youtube_play", "youtube_search" -> playOnYouTube(tgt)
             "screen_agent" -> runSpatialVisionAgent(tgt, brain)
             "google_search" -> searchOnGoogle(tgt)
@@ -89,16 +104,34 @@ class MaxActionExecutor(private val context: Context) {
         }
     }
 
-    private fun openQuickPanel(panelAction: String, label: String): String {
-        return try {
+    /**
+     * Wi-Fi / Bluetooth setting khol kar Vision Agent se switch ko automatically ON ya OFF karwata hai
+     */
+    private suspend fun autoToggleConnectivity(
+        panelAction: String,
+        featureName: String,
+        desiredState: String,
+        brain: MaxBrain
+    ): String {
+        val wantOn = desiredState != "off"
+        try {
             val i = Intent(panelAction).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(i)
-            "$label panel khola"
         } catch (_: Exception) {
             openSettings()
         }
+
+        val svc = MaxAccessibilityService.instance ?: return "$featureName panel khola"
+        delay(1100L)
+        val goal = if (wantOn) {
+            "$featureName ka toggle switch ON karo (agar pehle se checked=true ho toh kuchh mat karo aur done=true kar do)"
+        } else {
+            "$featureName ka toggle switch OFF karo (agar pehle se checked=false ho toh kuchh mat karo aur done=true kar do)"
+        }
+        runSpatialVisionAgent(goal, brain, maxSteps = 2)
+        return "$featureName ${if (wantOn) "ON" else "OFF"} kiya"
     }
 
     private fun adjustVolume(up: Boolean): String {
@@ -176,33 +209,47 @@ class MaxActionExecutor(private val context: Context) {
         return "$name nahi mila"
     }
 
-    private suspend fun openSplitScreen(targetPair: String): String {
+    /**
+     * Realme UI / Android 14+ par Recents + Split Screen button ke zariye 2 apps ek saath kholta hai
+     */
+    private suspend fun openSplitScreen(targetPair: String, brain: MaxBrain): String {
         val parts = targetPair.split("|", ",", " and ", " aur ").map { it.trim() }.filter { it.isNotEmpty() }
-        val app1 = parts.getOrElse(0) { "youtube" }
-        val app2 = parts.getOrElse(1) { "instagram" }
+        val app1 = parts.getOrElse(0) { "instagram" }
+        val app2 = parts.getOrElse(1) { "whatsapp" }
 
         val svc = MaxAccessibilityService.instance
+        if (svc == null) {
+            openApp(app1)
+            delay(800L)
+            openApp(app2)
+            return "Accessibility service active nahi hai Boss"
+        }
+
+        // 1. Pehle dono apps ko recent history mein lao
+        openApp(app2)
+        delay(1100L)
         openApp(app1)
         delay(1200L)
-        if (svc != null && svc.triggerSplitScreen()) {
-            delay(1000L)
-            openApp(app2)
-            return "$app1 aur $app2 Split Screen mein khole"
-        } else {
-            openApp(app2)
-            return "$app1 ke baad $app2 khola (Phone Settings mein Accessibility -> Max AI Screen Control ON karein)"
-        }
+
+        // 2. Recents khol kar Vision Agent se Split Screen / Floating Window par click karwao
+        svc.openRecents()
+        delay(1100L)
+        runSpatialVisionAgent(
+            goal = "Current app ke upar 3-dots menu ya 'Split screen' button par click karke split screen chalu karo",
+            brain = brain,
+            maxSteps = 3
+        )
+        delay(900L)
+        openApp(app2)
+        return "$app1 aur $app2 Split Screen mein khole"
     }
 
-    /**
-     * Spatial AI Vision Loop: Screen ka layout dekh kar 7 steps tak khud click, swipe, aur type karta hai
-     */
-    private suspend fun runSpatialVisionAgent(goal: String, brain: MaxBrain): String {
+    private suspend fun runSpatialVisionAgent(goal: String, brain: MaxBrain, maxSteps: Int = 7): String {
         val svc = MaxAccessibilityService.instance
-            ?: return "Phone Settings mein Accessibility -> Max AI Screen Control ON karein Boss"
+            ?: return "Accessibility service active nahi hai Boss"
 
         val history = mutableListOf<String>()
-        for (step in 1..7) {
+        for (step in 1..maxSteps) {
             val map = withContext(Dispatchers.Main) {
                 svc.captureSpatialScreenMap()
             }
@@ -295,6 +342,8 @@ class MaxActionExecutor(private val context: Context) {
             .replace("मम्मी", "mummy")
             .replace("पापा", "papa")
             .replace("भैया", "bhaiya")
+            .replace("kareem", "karim")
+            .replace("करीम", "karim")
         return s
     }
 
