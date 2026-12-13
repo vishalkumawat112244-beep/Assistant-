@@ -36,6 +36,7 @@ class WakeWordEngine(
             resumeWakeWord()
             return
         }
+        MaxService.lastDebugStatus.value = "Vosk model load ho raha hai..."
         StorageService.unpack(
             context,
             "vosk-model-small-en-in-0.4",
@@ -46,7 +47,8 @@ class WakeWordEngine(
                     resumeWakeWord()
                 }
             },
-            { _ ->
+            { err ->
+                MaxService.lastDebugStatus.value = "Vosk unpack error: ${err?.message}"
             }
         )
     }
@@ -56,11 +58,15 @@ class WakeWordEngine(
         val m = model ?: return
         stopWakeServiceInternal()
         try {
-            val rec = Recognizer(m, 16000.0f)
+            // Indian-English Vosk model ke liye phonetic variants + [unk]
+            val grammar = "[\"hey siri\", \"hey sri\", \"hey sree\", \"he siri\", \"siri\", \"sri\", \"[unk]\"]"
+            val rec = Recognizer(m, 16000.0f, grammar)
             val svc = SpeechService(rec, 16000.0f)
             svc.startListening(this)
             speechService = svc
-        } catch (_: Exception) {
+            MaxService.lastDebugStatus.value = "Mic Active: 'Hey Siri' sun raha hai"
+        } catch (e: Exception) {
+            MaxService.lastDebugStatus.value = "Mic busy/error: ${e.message}"
             scheduleRestart()
         }
     }
@@ -98,7 +104,7 @@ class WakeWordEngine(
             if (shouldListenWake && speechService == null) {
                 resumeWakeWord()
             }
-        }, 500L)
+        }, 600L)
     }
 
     override fun onPartialResult(hypothesis: String?) {
@@ -131,8 +137,12 @@ class WakeWordEngine(
                 .lowercase()
                 .trim()
 
-            // Sirf "hey siri" par hi trigger hoga, aur koi naam nahi
-            val matched = said.contains("hey siri") || said.contains("he siri")
+            val matched = said.contains("hey siri") ||
+                said.contains("hey sri") ||
+                said.contains("hey sree") ||
+                said.contains("he siri") ||
+                said.contains("siri") ||
+                said.contains("sri")
 
             if (matched) {
                 val now = System.currentTimeMillis()
