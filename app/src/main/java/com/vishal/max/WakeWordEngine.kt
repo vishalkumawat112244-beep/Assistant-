@@ -9,8 +9,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.StorageService
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -37,21 +38,61 @@ class WakeWordEngine(
             resumeWakeWord()
             return
         }
-        MaxService.lastDebugStatus.value = "Vosk load ho raha hai..."
-        StorageService.unpack(
-            context,
-            "vosk-model-small-en-in-0.4",
-            "model",
-            { unpackedModel ->
-                model = unpackedModel
-                if (shouldListenWake) {
-                    resumeWakeWord()
+        MaxService.lastDebugStatus.value = "Vosk model khoja ja raha hai..."
+        Thread {
+            try {
+                val modelDir = prepareVoskModelDir()
+                if (modelDir != null) {
+                    model = Model(modelDir.absolutePath)
+                    if (shouldListenWake) {
+                        resumeWakeWord()
+                    }
+                } else {
+                    MaxService.lastDebugStatus.value = "Assets mein Vosk model nahi mila!"
                 }
-            },
-            { err ->
-                MaxService.lastDebugStatus.value = "Vosk error: ${err?.message}"
+            } catch (e: Exception) {
+                MaxService.lastDebugStatus.value = "Vosk load error: ${e.message}"
             }
-        )
+        }.start()
+    }
+
+    // Assets folder ke andar kisi bhi naam ke Vosk model ko automatically copy karke uuid file ensure karta hai
+    private fun prepareVoskModelDir(): File? {
+        val assetMgr = context.assets
+        val rootList = assetMgr.list("") ?: return null
+        val targetFolder = rootList.firstOrNull {
+            it.startsWith("vosk-model") || it == "model"
+        } ?: return null
+
+        val destDir = File(context.filesDir, "max_vosk_model")
+        val checkAm = File(destDir, "am/final.mdl")
+        if (!checkAm.exists()) {
+            destDir.deleteRecursively()
+            copyAssetFolder(targetFolder, destDir)
+        }
+        // Agar uuid file missing ho to bana do taaki Vosk kabhi uuid error na de
+        val uuidFile = File(destDir, "uuid")
+        if (!uuidFile.exists()) {
+            uuidFile.writeText("max-vosk-uuid-2026")
+        }
+        return if (destDir.exists() && (destDir.list()?.isNotEmpty() == true)) destDir else null
+    }
+
+    private fun copyAssetFolder(assetPath: String, destDir: File) {
+        val list = context.assets.list(assetPath) ?: return
+        if (list.isEmpty()) {
+            destDir.parentFile?.mkdirs()
+            context.assets.open(assetPath).use { input ->
+                FileOutputStream(destDir).use { output ->
+                    input.copyTo(output)
+                }
+            }
+        } else {
+            destDir.mkdirs()
+            for (child in list) {
+                copyAssetFolder("$assetPath/$child", File(destDir, child))
+            }
+        }
     }
 
     fun resumeWakeWord() {
