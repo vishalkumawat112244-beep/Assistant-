@@ -515,4 +515,4 @@ class MaxActionExecutor(private val context: Context) {
         context.startActivity(i)
         return "Settings kholi"
     }
-    
+}
