@@ -56,6 +56,10 @@ class MaxAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
     }
 
+    fun getCurrentPackageName(): String {
+        return rootInActiveWindow?.packageName?.toString().orEmpty()
+    }
+
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
 
     fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
@@ -64,19 +68,32 @@ class MaxAccessibilityService : AccessibilityService() {
 
     fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
 
-    fun openQuickSettingsShade(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-        } else {
-            performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-        }
-    }
+    /**
+     * Realme UI / ColorOS par 3-finger swipe up gesture se seedha Split Screen kholta hai
+     */
+    fun performThreeFingerSplitGesture(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
 
-    fun triggerSplitScreen(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            if (performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)) return true
-        }
-        return performGlobalAction(GLOBAL_ACTION_RECENTS)
+        val startY = h * 0.72f
+        val endY = h * 0.25f
+
+        val p1 = Path().apply { moveTo(w * 0.25f, startY); lineTo(w * 0.25f, endY) }
+        val p2 = Path().apply { moveTo(w * 0.50f, startY); lineTo(w * 0.50f, endY) }
+        val p3 = Path().apply { moveTo(w * 0.75f, startY); lineTo(w * 0.75f, endY) }
+
+        val s1 = GestureDescription.StrokeDescription(p1, 0L, 350L)
+        val s2 = GestureDescription.StrokeDescription(p2, 0L, 350L)
+        val s3 = GestureDescription.StrokeDescription(p3, 0L, 350L)
+
+        val gesture = GestureDescription.Builder()
+            .addStroke(s1)
+            .addStroke(s2)
+            .addStroke(s3)
+            .build()
+        return dispatchGesture(gesture, null, null)
     }
 
     fun performSwipeDirection(direction: String, customYFraction: Float = 0.55f): Boolean {
@@ -97,12 +114,12 @@ class MaxAccessibilityService : AccessibilityService() {
                 path.lineTo(w * 0.5f, h * 0.72f)
             }
             "left", "right_items" -> {
-                path.moveTo(w * 0.85f, cy)
-                path.lineTo(w * 0.15f, cy)
+                path.moveTo(w * 0.86f, cy)
+                path.lineTo(w * 0.14f, cy)
             }
             "right", "left_items" -> {
-                path.moveTo(w * 0.15f, cy)
-                path.lineTo(w * 0.85f, cy)
+                path.moveTo(w * 0.14f, cy)
+                path.lineTo(w * 0.86f, cy)
             }
             else -> {
                 path.moveTo(w * 0.5f, h * 0.70f)
@@ -117,8 +134,9 @@ class MaxAccessibilityService : AccessibilityService() {
 
     fun tapAtCoordinates(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        if (x <= 1f || y <= 1f) return false
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 90L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 95L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, null, null)
     }
@@ -128,22 +146,21 @@ class MaxAccessibilityService : AccessibilityService() {
         if (task.isEmpty()) return
 
         val now = System.currentTimeMillis()
-        if (now - pendingTaskTimeMs > 16000L) {
+        if (now - pendingTaskTimeMs > 18000L) {
             pendingTaskType = ""
             return
         }
-        if (now - lastStepMs < 1000L) return
+        if (now - lastStepMs < 1100L) return
 
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
 
         if (task == "youtube_play" && pkg.contains("youtube", ignoreCase = true)) {
-            if (now - pendingTaskTimeMs < 1500L) return
+            if (now - pendingTaskTimeMs < 1600L) return
             lastStepMs = now
             if (clickFirstRealYouTubeVideo(root)) {
                 pendingTaskType = ""
             } else {
-                // Agar upar sirf ad dikh rahi ho toh thoda neeche scroll karo
                 performSwipeDirection("down")
             }
         } else if (task == "whatsapp_send" && pkg.contains("whatsapp", ignoreCase = true)) {
@@ -155,9 +172,6 @@ class MaxAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Sponsored / Ad cards ko chhod kar sirf asli YouTube video par click karta hai
-     */
     private fun clickFirstRealYouTubeVideo(root: AccessibilityNodeInfo): Boolean {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
@@ -185,7 +199,12 @@ class MaxAccessibilityService : AccessibilityService() {
                 !lowerDesc.contains("navigate") &&
                 !lowerDesc.contains("filter")
             ) {
-                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                if (r.centerX() > 0 && r.centerY() > 0) {
+                    return tapAtCoordinates(r.centerX().toFloat(), r.centerY().toFloat())
+                }
             }
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
@@ -194,7 +213,7 @@ class MaxAccessibilityService : AccessibilityService() {
         return false
     }
 
-    // ==================== Spatial AI Vision Screen Map ====================
+    // ==================== Autonomous Screen Observer (Node + Parent Context + Switch State) ====================
     fun captureSpatialScreenMap(): String {
         val root = rootInActiveWindow ?: return ""
         val dm = resources.displayMetrics
@@ -213,45 +232,80 @@ class MaxAccessibilityService : AccessibilityService() {
             val cls = n.className?.toString()?.substringAfterLast('.') ?: "View"
             val t = n.text?.toString()?.trim().orEmpty()
             val d = n.contentDescription?.toString()?.trim().orEmpty()
+            val childLabels = extractDirectChildText(n)
+
             val label = when {
                 t.isNotEmpty() && d.isNotEmpty() && t != d -> "$t ($d)"
                 t.isNotEmpty() -> t
-                else -> d
+                d.isNotEmpty() -> d
+                childLabels.isNotEmpty() -> childLabels
+                else -> ""
             }
+
             sb.append("[").append(i).append("] ")
                 .append(cls)
-                .append(" | label=\"").append(label.take(70)).append("\"")
+                .append(" | label=\"").append(label.take(75)).append("\"")
                 .append(" | center=(").append(rect.centerX()).append(",").append(rect.centerY()).append(")")
                 .append(" | click=").append(n.isClickable)
                 .append(" | edit=").append(n.isEditable)
-                .append(" | checked=").append(n.isChecked)
-                .append("\n")
+            if (n.isCheckable || cls.contains("Switch", true) || cls.contains("CompoundButton", true)) {
+                sb.append(" | switch_checked=").append(n.isChecked)
+            }
+            sb.append("\n")
         }
         return sb.toString()
     }
 
+    private fun extractDirectChildText(node: AccessibilityNodeInfo): String {
+        val parts = mutableListOf<String>()
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i) ?: continue
+            val ct = c.text?.toString()?.trim().orEmpty()
+            val cd = c.contentDescription?.toString()?.trim().orEmpty()
+            if (ct.isNotEmpty()) parts.add(ct)
+            else if (cd.isNotEmpty()) parts.add(cd)
+        }
+        return parts.joinToString(" ").trim()
+    }
+
+    /**
+     * Har action mein pehle asli finger tap (tapAtCoordinates) aur node click dono try karta hai
+     */
     fun executeVisionStep(op: String, nodeId: Int, text: String, x: Float, y: Float, swipeDir: String): Boolean {
         return when (op.lowercase()) {
-            "click" -> {
+            "click", "tap_xy" -> {
                 val list = lastSnapshotNodes
+                var targetX = x
+                var targetY = y
+                var clicked = false
+
                 if (nodeId in list.indices) {
                     val node = list[nodeId]
-                    if (clickNodeOrParent(node)) return true
                     val r = Rect()
                     node.getBoundsInScreen(r)
                     if (r.centerX() > 0 && r.centerY() > 0) {
-                        return tapAtCoordinates(r.centerX().toFloat(), r.centerY().toFloat())
+                        targetX = r.centerX().toFloat()
+                        targetY = r.centerY().toFloat()
                     }
+                    clicked = clickNodeOrParent(node)
                 }
-                if (x > 0f && y > 0f) tapAtCoordinates(x, y) else false
-            }
-            "tap_xy" -> {
-                if (x > 0f && y > 0f) tapAtCoordinates(x, y) else false
+
+                // Realme UI switches aur custom icons par finger tap (dispatchGesture) sabse pakka kaam karta hai
+                if (targetX > 0f && targetY > 0f) {
+                    val tapped = tapAtCoordinates(targetX, targetY)
+                    return clicked || tapped
+                }
+                clicked
             }
             "type" -> {
                 val list = lastSnapshotNodes
                 val targetNode = if (nodeId in list.indices) list[nodeId] else findEditText(rootInActiveWindow ?: return false)
                 if (targetNode != null) {
+                    val r = Rect()
+                    targetNode.getBoundsInScreen(r)
+                    if (r.centerX() > 0 && r.centerY() > 0) {
+                        tapAtCoordinates(r.centerX().toFloat(), r.centerY().toFloat())
+                    }
                     clickNodeOrParent(targetNode)
                     val args = Bundle().apply {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -273,10 +327,12 @@ class MaxAccessibilityService : AccessibilityService() {
     }
 
     private fun collectMeaningfulNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || out.size >= 65) return
+        if (node == null || out.size >= 70) return
+        val cls = node.className?.toString().orEmpty()
         val t = node.text?.toString()?.trim().orEmpty()
         val d = node.contentDescription?.toString()?.trim().orEmpty()
-        val isUseful = node.isClickable || node.isEditable || node.isScrollable || t.isNotEmpty() || d.isNotEmpty()
+        val isSwitch = node.isCheckable || cls.contains("Switch", true) || cls.contains("CompoundButton", true)
+        val isUseful = node.isClickable || node.isEditable || node.isScrollable || isSwitch || t.isNotEmpty() || d.isNotEmpty()
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
@@ -294,15 +350,15 @@ class MaxAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return ""
         val lines = LinkedHashSet<String>()
         collectTextNodes(root, lines)
-        return lines.take(28).joinToString(". ")
+        return lines.take(32).joinToString(". ")
     }
 
     private fun collectTextNodes(node: AccessibilityNodeInfo?, out: MutableSet<String>) {
-        if (node == null || out.size >= 28) return
+        if (node == null || out.size >= 32) return
         val t = node.text?.toString()?.trim().orEmpty()
         val d = node.contentDescription?.toString()?.trim().orEmpty()
-        if (t.length in 2..120) out.add(t)
-        else if (d.length in 2..120) out.add(d)
+        if (t.length in 2..140) out.add(t)
+        else if (d.length in 2..140) out.add(d)
 
         for (i in 0 until node.childCount) {
             collectTextNodes(node.getChild(i), out)
