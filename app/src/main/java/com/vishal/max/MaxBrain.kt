@@ -264,6 +264,251 @@ class MaxBrain(private val context: Context) {
         }
     }
 
+    fun askAgentJson(prompt: String): String {
+        val apiKey = getGroqKey()
+        if (apiKey.isBlank()) return "{\"action\":\"fail\",\"reason\":\"API key missing\"}"
+
+        val chatUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("chat")
+            .addPathSegment("completions")
+            .build()
+
+        val messages = JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", prompt)
+            })
+        }
+
+        val payload = JSONObject().apply {
+            put("model", "llama-3.3-70b-versatile")
+            put("messages", messages)
+            put("temperature", 0.0)
+            put("response_format", JSONObject().apply { put("type", "json_object") })
+        }
+
+        val req = Request.Builder()
+            .url(chatUrl)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return "{\"action\":\"fail\",\"reason\":\"HTTP ${resp.code}\"}"
+                }
+                val raw = resp.body?.string().orEmpty()
+                JSONObject(raw).optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content", "")
+                    .orEmpty()
+                    .trim()
+            }
+        } catch (e: Exception) {
+            "{\"action\":\"fail\",\"reason\":\"${e.message ?: "net_error"}\"}"
+        }
+    }
+
+    private fun fetchAvailableGroqChatModels(apiKey: String): List<String> {
+        val modelsUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("models")
+            .build()
+
+        val req = Request.Builder()
+            .url(modelsUrl)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .get()
+            .build()
+
+        val result = mutableListOf<String>()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    val data = JSONObject(raw).optJSONArray("data")
+                    if (data != null) {
+                        for (i in 0 until data.length()) {
+                            val id = data.optJSONObject(i)?.optString("id", "").orEmpty()
+                            if (id.isNotBlank() &&
+                                !id.contains("whisper", ignoreCase = true) &&
+                                !id.contains("tts", ignoreCase = true) &&
+                                !id.contains("guard", ignoreCase = true)
+                            ) {
+                                result.add(id)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val preferred = listOf(
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b"
+        )
+        val ordered = mutableListOf<String>()
+        for (p in preferred) {
+            if (result.contains(p)) ordered.add(p)
+        }
+        for (r in result) {
+            if (!ordered.contains(r)) ordered.add(r)
+        }
+        if (ordered.isEmpty()) {
+            ordered.addAll(preferred)
+        }
+        return ordered
+    }
+
+    private fun transcribeWithGroqWhisper(apiKey: String, wavBytes: ByteArray): String {
+        val audioBody = wavBytes.toRequestBody("audio/wav".toMediaType())
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", "command.wav", audioBody)
+            .addFormDataPart("model", "whisper-large-v3-turbo")
+            .addFormDataPart("language", "hi")
+            .addFormDataPart(
+                "prompt",
+                "स्क्रीन पर क्या लिखा है पढ़ कर बताओ, ब्लूटूथ ऑन करो, वाई-फाई ऑन करो, इस फोटो को व्हाट्सएप पर स्टेटस लगा दो, इंस्टाग्राम और व्हाट्सएप को एक साथ खोलो, इंस्टाग्राम खोलो विशाल कुमावत को फॉलो करो, प्ले स्टोर पर स्नैपचैट सर्च करके डाउनलोड करो, यूट्यूब पर अरिजीत सिंह या मासूम शर्मा के गाने चलाओ, करीम को कॉल करो, मम्मी को कॉल करो."
+            )
+            .build()
+
+        val whisperUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("audio")
+            .addPathSegment("transcriptions")
+            .build()
+
+        val req = Request.Builder()
+            .url(whisperUrl)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .post(multipart)
+            .build()
+
+        return try {
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return "ERR_${resp.code}"
+                }
+                JSONObject(raw).optString("text", "").trim()
+            }
+        } catch (e: Exception) {
+            "ERR_NET_${e.javaClass.simpleName}"
+        }
+    }
+
+    private fun askGroqLlama(apiKey: String, spokenText: String, memoryContext: String): BrainDecision {
+        val models = fetchAvailableGroqChatModels(apiKey)
+        var lastCode = 0
+        var lastErr = ""
+
+        val systemPrompt = """
+$memoryContext
+
+Tum Max ho, ek Autonomous Android AI Agent jo Hindi aur English (Hinglish) dono samajhta hai.
+Har kaam ke liye alag hard-coded rule ki zaroorat nahi hai—tum Generic Agent Loop ("screen_agent") chala sakte ho jo kisi bhi app ko khol kar screen dekh kar step-by-step kaam karta hai!
+
+Available actions:
+- "open_app": target = kisi bhi installed app ka naam (English mein likho, jaise "instagram", "whatsapp", "play store", "amazon", "youtube", "gallery")
+- "split_screen": target = "app1|app2" (jaise "instagram|whatsapp" - dono apps ek saath split screen mein kholne ke liye)
+- "youtube_play": target = song/video search query
+- "screen_agent": target = poora goal (kisi bhi app ya current screen par search, click, follow, status lagana, download, ya kuchh bhi karne ke liye)
+- "whatsapp": target = contact name/number, extra = message text
+- "call": target = contact name/number
+- "read_screen": target = ""
+- "nav_home": target = ""
+- "nav_back": target = ""
+- "scroll": target = "down | up | left | right"
+- "wifi": target = "on | off"
+- "bluetooth": target = "on | off"
+- "mobile_data": target = "on | off"
+- "volume": target = "up | down"
+- "torch": target = "on | off"
+- "google_search": target = search query
+- "chat": target = ""
+
+SIRF ek valid JSON object return karo (bina ```json markdown ke):
+{
+  "user_said": "$spokenText",
+  "action": "primary action",
+  "target": "primary target",
+  "extra": "optional extra",
+  "steps": [
+    {"action": "step1_action", "target": "step1_target", "extra": ""}
+  ],
+  "reply": "Devanagari Hindi mein chhota (1-2 line), friendly aur chulbula jawab, user ko बॉस bulao."
+}
+        """.trimIndent()
+
+        val chatUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("chat")
+            .addPathSegment("completions")
+            .build()
+
+        for (modelName in models.take(4)) {
+            val messages = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", spokenText)
+                })
+            }
+
+            val payload = JSONObject().apply {
+                put("model", modelName)
+                put("messages", messages)
+                put("temperature", 0.25)
+            }
+
+            val req = Request.Builder()
+                .url(chatUrl)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        lastCode = resp.code
+                        lastErr = "$modelName ->${raw.take(100)}"
+                    } else {
+                        val root = JSONObject(raw)
+                        val content = root.optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content", "")
+                     .orEmpty()
+                    .trim()
+            }
+        } catch (e: Exception) {
+            "{\"action\":\"fail\",\"reason\":\"${e.message ?: "net_error"}\"}"
+        }
+    }
+
     private fun fetchAvailableGroqChatModels(apiKey: String): List<String> {
         val modelsUrl = HttpUrl.Builder()
             .scheme("https")
@@ -469,92 +714,6 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
         )
     }
 
-    /**
-     * 15-Step Autonomous Agent Loop Brain: Screen layout dekh kar ek-ek step decide karta hai (with Safety Guard)
-     */
-    fun decideNextVisionStep(goal: String, spatialScreenMap: String, historyLog: String, stepNum: Int): JSONObject? {
-        val apiKey = getGroqKey()
-        if (apiKey.isBlank()) return null
-
-        val chatUrl = HttpUrl.Builder()
-            .scheme("https")
-            .host("api.groq.com")
-            .addPathSegment("openai")
-            .addPathSegment("v1")
-            .addPathSegment("chat")
-            .addPathSegment("completions")
-            .build()
-
-        val prompt = """
-Tum ek Autonomous Android Agent Loop ho. Tum bina hard-coded rules ke kisi bhi app ya screen par goal poora kar sakte ho.
-
-USER GOAL: "$goal"
-STEP NUMBER: $stepNum / 15
-PREVIOUS STEPS TAKEN: $historyLog
-
-CURRENT SCREEN LAYOUT:
-$spatialScreenMap
-
-Screen ke elements, zones, aur exact center (x, y) coordinates dekh kar agla ek step batao.
-SIRF valid JSON return karo (bina markdown ke):
-{
-  "thought": "chhota reasoning ki screen par kya dikh raha hai aur ab kya karna hai",
-  "op": "click | tap_xy | type | swipe | back | home | open_app | ask_confirm | done",
-  "node_id": -1,
-  "x": 0,
-  "y": 0,
-  "swipe_dir": "down | up | left | right",
-  "text": "",
-  "done": false
-}
-
-Important Rules:
-1. SAFETY RULE: Agar agla button "Pay", "Place Order", "Buy Now", "Delete", ya "Remove" hai aur user ne explicitly confirm nahi kiya, toh op="ask_confirm" aur text mein Hindi sawaal do (jaise "बॉस, क्या मैं पेमेंट/ऑर्डर कन्फर्म कर दूँ?").
-2. Agar abhi koi doosri app kholni hai (jaise Instagram, Play Store, Amazon) toh op="open_app" aur text mein app ka naam do.
-3. Har button/icon (jaise bottom-bar Search icon, Share icon, Install button, Follow button, My Status, Send) par click karne ke liye uske exact center (x, y) par op="tap_xy" aur node_id do.
-4. Agar Share Sheet khuli hai aur target app (jaise WhatsApp) screen par nahi dikh raha, toh neeche wali apps row ke y coordinate par op="swipe", swipe_dir="left" karo.
-5. Jab EditText dikhe toh op="type" aur text mein search query do.
-6. Jab goal poora ho chuka ho toh op="done", done=true do.
-        """.trimIndent()
-
-        val messages = JSONArray().apply {
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", prompt)
-            })
-        }
-        val payload = JSONObject().apply {
-            put("model", "llama-3.3-70b-versatile")
-            put("messages", messages)
-            put("temperature", 0.1)
-        }
-        val req = Request.Builder()
-            .url(chatUrl)
-            .addHeader("Authorization", "Bearer $apiKey")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        return try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                val raw = resp.body?.string().orEmpty()
-                val content = JSONObject(raw).optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content", "")
-                    .orEmpty()
-                    .trim()
-                val start = content.indexOf('{')
-                val end = content.lastIndexOf('}')
-                if (start >= 0 && end > start) {
-                    JSONObject(content.substring(start, end + 1))
-                } else null
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun parseDecision(spokenText: String, rawText: String): BrainDecision {
         val cleaned = rawText
             .removePrefix("```json")
@@ -690,4 +849,4 @@ Important Rules:
         }
         stopSpeaking()
     }
-}
+        }
