@@ -370,9 +370,9 @@ class MainActivity : ComponentActivity() {
         val commands = listOf(
             "\"Hey Siri\" -> Chulbule andaaz mein Max jagana (fast response)",
             "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein bolkar sunana",
-            "\"Bluetooth on karo / Wi-Fi on karo\" -> Switch ke right-side (x=85%) par seedha finger tap",
-            "\"Koi bhi nayi app open karo\" -> Instant app cache se 0.05s mein open",
-            "\"Instagram aur WhatsApp split screen mein open karo\" -> 3-finger split screen gesture",
+            "\"Bluetooth on karo / Wi-Fi on karo\" -> Smart toggle se seedha switch ON/OFF",
+            "\"Koi bhi nayi app open karo\" -> Installed apps list se turant open",
+            "\"Instagram aur WhatsApp split screen mein open karo\" -> Autonomous Split Screen",
             "\"Ise mere WhatsApp par status laga do\" -> Screen dekh kar auto-scroll & status post",
             "\"YouTube par Arijit Singh ke song play karo\" -> Ad skip karke asli video auto-play"
         )
@@ -468,7 +468,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service (Compact Top Capsule Overlay + Ultra-Fast Action)
+//  Foreground Service (Trusted Accessibility Overlay + MaxAgent Stop)
 // =====================================================================
 
 class MaxService : Service() {
@@ -550,8 +550,8 @@ class MaxService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(CHANNEL_ID, "Max Service", NotificationManager.IMPORTANCE_LOW)
-             ch.setSound(null, null)
-            nm.createNotificationChannel(ch)
+            ch.setSound(null, null)
+         nm.createNotificationChannel(ch)
             builder = Notification.Builder(this, CHANNEL_ID)
         } else {
             builder = Notification.Builder(this)
@@ -594,11 +594,17 @@ class MaxService : Service() {
         }
     }
 
-    /**
-     * Sirf upar 120dp height ka chhota Dynamic Island overlay lagata hai taaki neeche ki screen Accessibility touch ke liye free rahe
-     */
-    private fun showEdgeGlow() {
-        if (glowView != null) return
+    private fun showEdgeGlow(thinking: Boolean = false) {
+        val acc = MaxAccessibilityService.instance
+        if (acc != null) {
+            acc.showTrustedOverlay(thinking)
+            return
+        }
+        if (glowView != null) {
+            glowView?.isThinking = thinking
+            glowView?.invalidate()
+            return
+        }
         val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
         windowManager = wm
 
@@ -623,7 +629,7 @@ class MaxService : Service() {
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
 
         val gv = EdgeGlowView(this)
-        gv.isThinking = false
+        gv.isThinking = thinking
         try {
             wm.addView(gv, lp)
             glowView = gv
@@ -632,6 +638,7 @@ class MaxService : Service() {
     }
 
     private fun hideEdgeGlow() {
+        MaxAccessibilityService.instance?.hideTrustedOverlay()
         val gv = glowView ?: return
         val wm = windowManager
         try {
@@ -643,6 +650,7 @@ class MaxService : Service() {
 
     private fun triggerAssistant() {
         if (activeJob?.isActive == true) {
+            MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
             activeJob?.cancel()
             brain.stopSpeaking()
             hideEdgeGlow()
@@ -655,14 +663,12 @@ class MaxService : Service() {
 
         activeJob = scope.launch {
             try {
-                showEdgeGlow()
-                glowView?.isThinking = false
+                showEdgeGlow(false)
                 updateNotif("Max sunne ke liye taiyar hai...")
 
                 brain.speakGreeting()
 
                 updateNotif("Max sun raha hai... boliye Boss")
-                // Fast 6.5s max window (bolna band hote hi 0.7s mein turant stop hota hai)
                 val wavBytes = wakeEngine.recordCommandAudio(6500L)
 
                 if (wavBytes == null) {
@@ -671,7 +677,7 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                glowView?.isThinking = true
+                showEdgeGlow(true)
                 lastDebugStatus.value = "Groq soch raha hai..."
                 updateNotif("Max soch raha hai...")
 
@@ -682,8 +688,7 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                glowView?.isThinking = false
-                // Fast execution: pehle turant action chalao
+                showEdgeGlow(false)
                 val outcome = withContext(Dispatchers.Main) {
                     try {
                         executor.executeDecision(decision, brain)
@@ -717,6 +722,7 @@ class MaxService : Service() {
     }
 
     override fun onDestroy() {
+        MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
         activeJob?.cancel()
         wakeEngine.stop()
         brain.stopSpeaking()
@@ -725,4 +731,4 @@ class MaxService : Service() {
         scope.cancel()
         super.onDestroy()
     }
-}
+    
