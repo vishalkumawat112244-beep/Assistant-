@@ -147,29 +147,29 @@ class MaxBrain(private val context: Context) {
 
         val isMulti = lower.contains("aur") || lower.contains("phir") || lower.contains("split") ||
             lower.contains("follow") || lower.contains("status") || lower.contains("download") ||
-            lower.contains("search")
+            lower.contains("search") || lower.contains("और") || lower.contains("फिर")
 
         if (!isMulti) {
-            if (lower == "home" || lower == "home screen" || lower.contains("home par") || lower.contains("home pe") || lower.contains("home jao")) {
+            if (lower == "home" || lower == "home screen" || lower.contains("home par") || lower.contains("होम")) {
                 return BrainDecision(spokenText, "nav_home", "", "", "लो बॉस, होम स्क्रीन आ गई!")
             }
-            if (lower == "back" || lower == "back karo" || lower.contains("peeche") || lower.contains("wapas")) {
+            if (lower == "back" || lower == "back karo" || lower.contains("peeche") || lower.contains("बैक") || lower.contains("पीछे")) {
                 return BrainDecision(spokenText, "nav_back", "", "", "बैक कर दिया बॉस!")
             }
             if (lower.contains("recent")) {
                 return BrainDecision(spokenText, "nav_recents", "", "", "रीसेंट ऐप्स खोल दिए बॉस!")
             }
-            if (lower.contains("scroll") || lower.contains("swipe")) {
+            if (lower.contains("scroll") || lower.contains("swipe") || lower.contains("स्क्रॉल")) {
                 val dir = when {
-                    lower.contains("up") || lower.contains("upar") -> "up"
-                    lower.contains("left") || lower.contains("baaye") -> "left"
-                    lower.contains("right") || lower.contains("daaye") -> "right"
+                    lower.contains("up") || lower.contains("upar") || lower.contains("ऊपर") -> "up"
+                    lower.contains("left") || lower.contains("baaye") || lower.contains("बाएं") -> "left"
+                    lower.contains("right") || lower.contains("daaye") || lower.contains("दाएं") -> "right"
                     else -> "down"
                 }
                 return BrainDecision(spokenText, "scroll", dir, "", "स्क्रॉल कर दिया बॉस!")
             }
-            if (lower.contains("wi-fi") || lower.contains("wifi")) {
-                val state = if (lower.contains("off") || lower.contains("band")) "off" else "on"
+            if (lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("वाई-फाई") || lower.contains("वाईफाई")) {
+                val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
                 return BrainDecision(
                     spokenText,
                     "wifi",
@@ -178,8 +178,8 @@ class MaxBrain(private val context: Context) {
                     if (state == "on") "लो बॉस, वाई-फाई ऑन कर दिया!" else "लो बॉस, वाई-फाई बंद कर दिया!"
                 )
             }
-            if (lower.contains("bluetooth")) {
-                val state = if (lower.contains("off") || lower.contains("band")) "off" else "on"
+            if (lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) {
+                val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
                 return BrainDecision(
                     spokenText,
                     "bluetooth",
@@ -188,41 +188,24 @@ class MaxBrain(private val context: Context) {
                     if (state == "on") "लो बॉस, ब्लूटूथ ऑन कर दिया!" else "लो बॉस, ब्लूटूथ बंद कर दिया!"
                 )
             }
-            if (lower.contains("mobile data") || lower.contains("internet on") || lower.contains("data on") || lower.contains("data off")) {
-                val state = if (lower.contains("off") || lower.contains("band")) "off" else "on"
+            if (lower.contains("mobile data") || lower.contains("internet") || lower.contains("डेटा")) {
+                val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
                 return BrainDecision(spokenText, "mobile_data", state, "", "लो बॉस, मोबाइल डेटा सेट कर दिया!")
             }
-            if (lower.contains("volume")) {
-                val dir = if (lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("mute")) "down" else "up"
+            if (lower.contains("volume") || lower.contains("वॉल्यूम") || lower.contains("आवाज")) {
+                val dir = if (lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("कम")) "down" else "up"
                 return BrainDecision(spokenText, "volume", dir, "", "आवाज़ एडजस्ट कर दी बॉस!")
             }
-            if (lower.contains("flashlight") || lower.contains("torch")) {
-                val off = lower.contains("off") || lower.contains("band")
+            if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("टॉर्च") || lower.contains("फ्लैशलाइट")) {
+                val off = lower.contains("off") || lower.contains("band") || lower.contains("बंद")
                 return if (off) {
                     BrainDecision(spokenText, "torch", "off", "", "लो बॉस, फ्लैशलाइट बंद कर दी!")
                 } else {
                     BrainDecision(spokenText, "torch", "on", "", "लो बॉस, फ्लैशलाइट जला दी!")
                 }
             }
-            if (lower.contains("read screen") || lower.contains("screen padh") || lower.contains("screen par kya") || lower.contains("screen dekho") || lower.contains("kya likha")) {
+            if (lower.contains("read screen") || lower.contains("screen padh") || lower.contains("screen par kya") || lower.contains("स्क्रीन") || lower.contains("पढ़")) {
                 return BrainDecision(spokenText, "read_screen", "", "", "")
-            }
-
-            val hasOpenWord = lower.contains("open") || lower.contains("kholo") || lower.contains("khol") || lower.contains("chalu")
-            if (hasOpenWord && (lower.contains("gallery") || lower.contains("galery") || lower.contains("photos"))) {
-                return BrainDecision(spokenText, "open_app", "gallery", "", "लो बॉस, गैलरी खोल दी!")
-            }
-            if (hasOpenWord && lower.contains("youtube") && !lower.contains("studio")) {
-                return BrainDecision(spokenText, "open_app", "youtube", "", "लो बॉस, झटपट यूट्यूब खोल दिया!")
-            }
-            if (hasOpenWord && lower.contains("whatsapp")) {
-                return BrainDecision(spokenText, "open_app", "whatsapp", "", "लो बॉस, व्हाट्सएप हाज़िर है!")
-            }
-            if (hasOpenWord && lower.contains("instagram")) {
-                return BrainDecision(spokenText, "open_app", "instagram", "", "लो बॉस, इंस्टाग्राम खोल दिया!")
-            }
-            if (hasOpenWord && lower.contains("camera")) {
-                return BrainDecision(spokenText, "open_app", "camera", "", "लो बॉस, कैमरा तैयार है, स्माइल प्लीज़!")
             }
         }
         return null
@@ -344,9 +327,10 @@ class MaxBrain(private val context: Context) {
             .setType(MultipartBody.FORM)
             .addFormDataPart("file", "command.wav", audioBody)
             .addFormDataPart("model", "whisper-large-v3-turbo")
+            .addFormDataPart("language", "hi")
             .addFormDataPart(
                 "prompt",
-                "Indian user speaking Hindi and English (Hinglish). Common phrases: Screen par kya likha hai padh kar batao, Bluetooth on karo, Wi-Fi on karo, Is photo ko WhatsApp par status laga do, Instagram aur WhatsApp ko same time open karo, Instagram open karo Vishal Kumawat ko follow karo, Play Store par Snapchat search karke download karo, YouTube par Arijit Singh ya Masoom Sharma ke song play karo, Karim ko call karo, Mummy ko call karo."
+                "स्क्रीन पर क्या लिखा है पढ़ कर बताओ, ब्लूटूथ ऑन करो, वाई-फाई ऑन करो, इस फोटो को व्हाट्सएप पर स्टेटस लगा दो, इंस्टाग्राम और व्हाट्सएप को एक साथ खोलो, इंस्टाग्राम खोलो विशाल कुमावत को फॉलो करो, प्ले स्टोर पर स्नैपचैट सर्च करके डाउनलोड करो, यूट्यूब पर अरिजीत सिंह या मासूम शर्मा के गाने चलाओ, करीम को कॉल करो, मम्मी को कॉल करो."
             )
             .build()
 
@@ -386,16 +370,17 @@ class MaxBrain(private val context: Context) {
         val systemPrompt = """
 $memoryContext
 
-Tum Max ho, ek smart, energetic aur chulbula Indian AI phone assistant jo Hindi aur English (Hinglish) dono samajhta hai.
-Tum single action YA multi-step actions (steps array) chala sakte ho!
+Tum Max ho, ek Autonomous Android AI Agent jo Hindi aur English (Hinglish) dono samajhta hai.
+Har kaam ke liye alag hard-coded rule ki zaroorat nahi hai—tum Generic Agent Loop ("screen_agent") chala sakte ho jo kisi bhi app ko khol kar screen dekh kar step-by-step kaam karta hai!
+
 Available actions:
-- "open_app": target = app name (youtube, instagram, whatsapp, gallery, camera, play store, settings, ya koi bhi app naam)
+- "open_app": target = kisi bhi installed app ka naam (English mein likho, jaise "instagram", "whatsapp", "play store", "amazon", "youtube", "gallery")
 - "split_screen": target = "app1|app2" (jaise "instagram|whatsapp" - dono apps ek saath split screen mein kholne ke liye)
 - "youtube_play": target = song/video search query
-- "screen_agent": target = poora goal, extra = expected_app_package (jaise "com.instagram.android", "com.android.vending", ya "" agar current screen par hi kaam karna ho)
+- "screen_agent": target = poora goal (kisi bhi app ya current screen par search, click, follow, status lagana, download, ya kuchh bhi karne ke liye)
 - "whatsapp": target = contact name/number, extra = message text
 - "call": target = contact name/number
-- "read_screen": target = "" (jab user screen padh kar batane ko kahe)
+- "read_screen": target = ""
 - "nav_home": target = ""
 - "nav_back": target = ""
 - "scroll": target = "down | up | left | right"
@@ -418,13 +403,6 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
   ],
   "reply": "Devanagari Hindi mein chhota (1-2 line), friendly aur chulbula jawab, user ko बॉस bulao."
 }
-
-Examples:
-- "Screen par kya likha hai padh kar batao" -> {"user_said":"$spokenText","action":"read_screen","target":"","extra":"","steps":[{"action":"read_screen","target":"","extra":""}],"reply":""}
-- "Is photo ko WhatsApp par status laga do" -> {"user_said":"$spokenText","action":"screen_agent","target":"Current screen par jo photo dikh rahi hai use WhatsApp par My Status laga kar send karo","extra":"","steps":[{"action":"screen_agent","target":"Current screen par jo photo dikh rahi hai use WhatsApp par My Status laga kar send karo","extra":""}],"reply":"अभी इसे आपके व्हाट्सएप स्टेटस पर लगा देता हूँ बॉस!"}
-- "Instagram aur WhatsApp ko same time open karo" -> {"user_said":"$spokenText","action":"split_screen","target":"instagram|whatsapp","extra":"","steps":[{"action":"split_screen","target":"instagram|whatsapp","extra":""}],"reply":"लो बॉस, इंस्टाग्राम और व्हाट्सएप दोनों को एक साथ खोल रहा हूँ!"}
-- "Instagram open karo Vishal Kumawat ko follow karo" -> {"user_said":"$spokenText","action":"open_app","target":"instagram","extra":"","steps":[{"action":"open_app","target":"instagram","extra":""},{"action":"screen_agent","target":"Bottom search icon par click karke search box mein Vishal Kumawat type karo aur pehli profile khol kar Follow dabao","extra":"com.instagram.android"}],"reply":"ठीक है बॉस, इंस्टाग्राम खोल कर विशाल कुमावत को सर्च करके फॉलो कर रहा हूँ!"}
-- "Play Store par Snapchat search karo download karo" -> {"user_said":"$spokenText","action":"open_app","target":"play store","extra":"","steps":[{"action":"open_app","target":"play store","extra":""},{"action":"screen_agent","target":"Search bar par tap karke Snapchat type karo aur Install button par click karo","extra":"com.android.vending"}],"reply":"लो बॉस, प्ले स्टोर खोल कर स्नैपचैट सर्च करके इंस्टॉल कर रहा हूँ!"}
         """.trimIndent()
 
         val chatUrl = HttpUrl.Builder()
@@ -451,7 +429,7 @@ Examples:
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
-                put("temperature", 0.3)
+                put("temperature", 0.25)
             }
 
             val req = Request.Builder()
@@ -491,6 +469,9 @@ Examples:
         )
     }
 
+    /**
+     * 15-Step Autonomous Agent Loop Brain: Screen layout dekh kar ek-ek step decide karta hai (with Safety Guard)
+     */
     fun decideNextVisionStep(goal: String, spatialScreenMap: String, historyLog: String, stepNum: Int): JSONObject? {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return null
@@ -505,20 +486,20 @@ Examples:
             .build()
 
         val prompt = """
-Tum ek Autonomous Android Screen Agent ho. Tum pehle screen ko dekhte ho (Observe), phir sochte ho (Think), aur phir sahi coordinate par finger tap ya type karte ho (Act).
+Tum ek Autonomous Android Agent Loop ho. Tum bina hard-coded rules ke kisi bhi app ya screen par goal poora kar sakte ho.
 
 USER GOAL: "$goal"
-STEP NUMBER: $stepNum
+STEP NUMBER: $stepNum / 15
 PREVIOUS STEPS TAKEN: $historyLog
 
 CURRENT SCREEN LAYOUT:
 $spatialScreenMap
 
-Screen ko dhyan se dekho aur samjho ki abhi kya khula hai aur goal poora karne ke liye agla exact step kya hona chahiye.
+Screen ke elements, zones, aur exact center (x, y) coordinates dekh kar agla ek step batao.
 SIRF valid JSON return karo (bina markdown ke):
 {
-  "thought": "chhota reasoning ki screen par kya dikh raha hai aur abhi kya karna hai",
-  "op": "click | tap_xy | type | swipe | back | home | done",
+  "thought": "chhota reasoning ki screen par kya dikh raha hai aur ab kya karna hai",
+  "op": "click | tap_xy | type | swipe | back | home | open_app | ask_confirm | done",
   "node_id": -1,
   "x": 0,
   "y": 0,
@@ -528,17 +509,12 @@ SIRF valid JSON return karo (bina markdown ke):
 }
 
 Important Rules:
-1. Settings/Bluetooth/Wi-Fi toggle switches ke liye: agar switch_checked pehle se desired state mein hai toh op="done", done=true kar do. Warna Switch node ya uski row ke center (x, y) par op="tap_xy" do (finger tap se Realme UI switch toggle hota hai).
-2. Share Sheet par WhatsApp Status lagane ke liye:
-   - Step A: Agar Gallery mein photo khuli hai toh "Share" button par tap karo.
-   - Step B: Agar Share Sheet khuli hai aur "WhatsApp" abhi nahi dikh raha (sirf Quick Share, Gmail dikh rahe hain), toh neeche wali apps row ke y coordinate par op="swipe", swipe_dir="left" karo.
-   - Step C: Jab "WhatsApp" icon dikhe toh us par tap karo.
-   - Step D: Jab WhatsApp mein "My status" dikhe toh us par tap karo, aur phir green "Send" button par tap karo.
-3. Instagram Follow / Play Store Download ke liye:
-   - Bottom Search icon ya top Search bar ke exact center (x, y) par op="tap_xy" karo.
-   - Jab EditText box dikhe toh op="type" aur text mein search query do.
-   - Jab target user ya Install button dikhe toh uske center (x, y) par op="tap_xy" karo.
-4. Agar goal poora ho chuka hai toh op="done", done=true do.
+1. SAFETY RULE: Agar agla button "Pay", "Place Order", "Buy Now", "Delete", ya "Remove" hai aur user ne explicitly confirm nahi kiya, toh op="ask_confirm" aur text mein Hindi sawaal do (jaise "बॉस, क्या मैं पेमेंट/ऑर्डर कन्फर्म कर दूँ?").
+2. Agar abhi koi doosri app kholni hai (jaise Instagram, Play Store, Amazon) toh op="open_app" aur text mein app ka naam do.
+3. Har button/icon (jaise bottom-bar Search icon, Share icon, Install button, Follow button, My Status, Send) par click karne ke liye uske exact center (x, y) par op="tap_xy" aur node_id do.
+4. Agar Share Sheet khuli hai aur target app (jaise WhatsApp) screen par nahi dikh raha, toh neeche wali apps row ke y coordinate par op="swipe", swipe_dir="left" karo.
+5. Jab EditText dikhe toh op="type" aur text mein search query do.
+6. Jab goal poora ho chuka ho toh op="done", done=true do.
         """.trimIndent()
 
         val messages = JSONArray().apply {
