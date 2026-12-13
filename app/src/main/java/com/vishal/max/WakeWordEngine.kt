@@ -4,15 +4,11 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.os.Handler
-import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener
-import org.vosk.android.SpeechService
 import org.vosk.android.StorageService
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -22,12 +18,17 @@ import kotlin.math.abs
 class WakeWordEngine(
     private val context: Context,
     private val onWakeDetected: () -> Unit
-) : RecognitionListener {
+) {
 
-    private val handler = Handler(Looper.getMainLooper())
+    @Volatile
     private var model: Model? = null
-    private var speechService: SpeechService? = null
+
+    @Volatile
     private var shouldListenWake = false
+
+    @Volatile
+    private var wakeThread: Thread? = null
+
     private var lastTriggerMs = 0L
 
     fun start() {
@@ -36,7 +37,7 @@ class WakeWordEngine(
             resumeWakeWord()
             return
         }
-        MaxService.lastDebugStatus.value = "Vosk model load ho raha hai..."
+        MaxService.lastDebugStatus.value = "Vosk load ho raha hai..."
         StorageService.unpack(
             context,
             "vosk-model-small-en-in-0.4",
@@ -48,7 +49,7 @@ class WakeWordEngine(
                 }
             },
             { err ->
-                MaxService.lastDebugStatus.value = "Vosk unpack error: ${err?.message}"
+                MaxService.lastDebugStatus.value = "Vosk error: ${err?.message}"
             }
         )
     }
@@ -56,31 +57,102 @@ class WakeWordEngine(
     fun resumeWakeWord() {
         shouldListenWake = true
         val m = model ?: return
-        stopWakeServiceInternal()
-        try {
-            // Indian-English Vosk model ke liye phonetic variants + [unk]
-            val grammar = "[\"hey siri\", \"hey sri\", \"hey sree\", \"he siri\", \"siri\", \"sri\", \"[unk]\"]"
-            val rec = Recognizer(m, 16000.0f, grammar)
-            val svc = SpeechService(rec, 16000.0f)
-            svc.startListening(this)
-            speechService = svc
-            MaxService.lastDebugStatus.value = "Mic Active: 'Hey Siri' sun raha hai"
-        } catch (e: Exception) {
-            MaxService.lastDebugStatus.value = "Mic busy/error: ${e.message}"
-            scheduleRestart()
+        if (wakeThread?.isAlive == true) return
+
+        val t = Thread {
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            val bufSize = maxOf(minBuf, 4096)
+
+            while (shouldListenWake) {
+                var recorder: AudioRecord? = null
+                var recognizer: Recognizer? = null
+                try {
+                    recorder = AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufSize
+                    )
+                    if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                        recorder.release()
+                        Thread.sleep(400L)
+                        continue
+                    }
+
+                    recognizer = Recognizer(m, 16000.0f)
+                    recorder.startRecording()
+                    MaxService.lastDebugStatus.value = "Background Active: 'Hey Siri' sun raha hai"
+
+                    val buffer = ShortArray(bufSize / 2)
+                    var resetCounter = 0
+
+                    while (shouldListenWake) {
+                        val read = recorder.read(buffer, 0, buffer.size)
+                        if (read > 0) {
+                            val accepted = recognizer.acceptWaveForm(buffer, read)
+                            val jsonStr = if (accepted) recognizer.result else recognizer.partialResult
+                            if (isHeySiriMatched(jsonStr)) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastTriggerMs > 2000L) {
+                                    lastTriggerMs = now
+                                    shouldListenWake = false
+                                    onWakeDetected()
+                                    break
+                                }
+                            }
+                            resetCounter++
+                            if (resetCounter > 120) {
+                                resetCounter = 0
+                                recognizer.reset()
+                            }
+                        } else {
+                            Thread.sleep(50L)
+                        }
+                    }
+                } catch (_: Exception) {
+                    try {
+                        Thread.sleep(400L)
+                    } catch (_: InterruptedException) {
+                    }
+                } finally {
+                    try {
+                        recorder?.stop()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        recorder?.release()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        recognizer?.close()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }
+        t.name = "MaxWakeWordThread"
+        t.isDaemon = true
+        wakeThread = t
+        t.start()
     }
 
     fun muteWhileSpeaking() {
         shouldListenWake = false
-        handler.removeCallbacksAndMessages(null)
-        stopWakeServiceInternal()
+        try {
+            wakeThread?.join(350L)
+        } catch (_: Exception) {
+        }
+        wakeThread = null
     }
 
     fun stop() {
-        shouldListenWake = false
-        handler.removeCallbacksAndMessages(null)
-        stopWakeServiceInternal()
+        muteWhileSpeaking()
         try {
             model?.close()
         } catch (_: Exception) {
@@ -88,72 +160,21 @@ class WakeWordEngine(
         model = null
     }
 
-    private fun stopWakeServiceInternal() {
-        try {
-            speechService?.stop()
-            speechService?.shutdown()
-        } catch (_: Exception) {
-        }
-        speechService = null
-    }
-
-    private fun scheduleRestart() {
-        if (!shouldListenWake) return
-        handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({
-            if (shouldListenWake && speechService == null) {
-                resumeWakeWord()
-            }
-        }, 600L)
-    }
-
-    override fun onPartialResult(hypothesis: String?) {
-        checkWakePhrase(hypothesis)
-    }
-
-    override fun onResult(hypothesis: String?) {
-        checkWakePhrase(hypothesis)
-    }
-
-    override fun onFinalResult(hypothesis: String?) {
-        checkWakePhrase(hypothesis)
-    }
-
-    override fun onError(exception: Exception?) {
-        stopWakeServiceInternal()
-        scheduleRestart()
-    }
-
-    override fun onTimeout() {
-        stopWakeServiceInternal()
-        scheduleRestart()
-    }
-
-    private fun checkWakePhrase(jsonText: String?) {
-        if (jsonText.isNullOrBlank() || !shouldListenWake) return
-        try {
+    private fun isHeySiriMatched(jsonText: String?): Boolean {
+        if (jsonText.isNullOrBlank()) return false
+        return try {
             val obj = JSONObject(jsonText)
             val said = (obj.optString("partial", "") + " " + obj.optString("text", ""))
                 .lowercase()
                 .trim()
-
-            val matched = said.contains("hey siri") ||
+            said.contains("hey siri") ||
                 said.contains("hey sri") ||
                 said.contains("hey sree") ||
                 said.contains("he siri") ||
-                said.contains("siri") ||
-                said.contains("sri")
-
-            if (matched) {
-                val now = System.currentTimeMillis()
-                if (now - lastTriggerMs > 2000L) {
-                    lastTriggerMs = now
-                    shouldListenWake = false
-                    stopWakeServiceInternal()
-                    onWakeDetected()
-                }
-            }
+                said.contains("a siri") ||
+                said.contains("siri")
         } catch (_: Exception) {
+            false
         }
     }
 
@@ -204,7 +225,7 @@ class WakeWordEngine(
                         pcmOut.write((buffer[i].toInt() shr 8) and 0xFF)
                     }
                     val now = System.currentTimeMillis()
-                    if (frameMax > 480) {
+                    if (frameMax > 450) {
                         heardSpeech = true
                         lastSpeechMs = now
                     } else if (heardSpeech && (now - lastSpeechMs) > 550L && (now - startMs) > 950L) {
@@ -221,7 +242,7 @@ class WakeWordEngine(
             recorder.release()
         }
 
-        if (peakAmplitude < 280 || pcmOut.size() < 2400) {
+        if (peakAmplitude < 260 || pcmOut.size() < 2400) {
             return@withContext null
         }
         return@withContext pcmToWav(pcmOut.toByteArray(), sampleRate)
