@@ -369,11 +369,12 @@ class MainActivity : ComponentActivity() {
     private fun FeaturesTab() {
         val commands = listOf(
             "\"Hey Siri\" -> Chulbule andaaz mein Max jagana (bina floating button)",
-            "\"Home screen / Back / Scroll / Wi-Fi / Bluetooth\" -> Instant 0.1s control",
-            "\"Instagram aur WhatsApp split screen mein open karo\" -> Ek saath 2 apps",
+            "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein bolkar sunana",
+            "\"Bluetooth on karo / Wi-Fi on karo\" -> Setting khol kar switch par khud finger tap karna",
+            "\"Home screen / Back / Scroll\" -> Instant 0.1s navigation aur swipe",
+            "\"Instagram aur WhatsApp split screen mein open karo\" -> 3-finger split screen gesture se 2 apps",
             "\"Ise mere WhatsApp par status laga do\" -> Screen dekh kar auto-scroll & status post",
-            "\"Play Store open karke Instagram search karo\" -> Spatial Vision AI automation",
-            "\"YouTube par Arijit Singh ke song play karo\" -> Search karke auto-play",
+            "\"YouTube par Arijit Singh ke song play karo\" -> Ad skip karke asli video auto-play",
             "\"Mummy ko call lagao\" -> Emoji wale contacts ko bhi direct call"
         )
         Column(
@@ -468,7 +469,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service (Clean UI - No Floating Bubble + Dynamic Island)
+//  Foreground Service (Clean UI + Dynamic Island + Spoken Screen Read)
 // =====================================================================
 
 class MaxService : Service() {
@@ -651,12 +652,15 @@ class MaxService : Service() {
 
         activeJob = scope.launch {
             try {
+                // 1. Dynamic Island Plasma Capsule ON (Listening mode)
                 showEdgeGlow()
                 glowView?.isThinking = false
                 updateNotif("Max sunne ke liye taiyar hai...")
 
+                // 2. Har baar naya chulbula greeting bole
                 brain.speakGreeting()
 
+                // 3. Silent audio recording (Hindi + English mix)
                 updateNotif("Max sun raha hai... boliye Boss")
                 val wavBytes = wakeEngine.recordCommandAudio(8000L)
 
@@ -666,6 +670,7 @@ class MaxService : Service() {
                     return@launch
                 }
 
+                // 4. Thinking spinner mode + Groq Whisper & Llama se decision le
                 glowView?.isThinking = true
                 lastDebugStatus.value = "Groq soch raha hai..."
                 updateNotif("Max soch raha hai...")
@@ -673,28 +678,32 @@ class MaxService : Service() {
                 val pastContext = memory.buildPromptContext()
                 val decision = brain.thinkWithGroqAudio(wavBytes, pastContext)
 
-                if (decision.action == "silent" || decision.reply.isBlank()) {
+                if (decision.action == "silent") {
                     return@launch
                 }
 
+                // 5. Autonomous Observe -> Think -> Act Execution
                 glowView?.isThinking = false
-                val actionResult = withContext(Dispatchers.Main) {
+                val outcome = withContext(Dispatchers.Main) {
                     try {
                         executor.executeDecision(decision, brain)
                     } catch (e: Exception) {
-                        "Error: ${e.message ?: "failed"}"
+                        ExecutionOutcome("Error: ${e.message ?: "failed"}")
                     }
                 }
+                val finalReply = (outcome.spokenOverride ?: decision.reply).ifBlank { "ठीक है बॉस!" }
 
+                // 6. Memory mein save kare
                 try {
-                    memory.saveTurn(decision.userSaid, actionResult, decision.reply)
+                    memory.saveTurn(decision.userSaid, outcome.actionLog, finalReply)
                 } catch (_: Exception) {
                 }
 
-                lastDebugStatus.value = "Suna: ${decision.userSaid} | Action: $actionResult"
-                updateNotif("Max: ${decision.reply}")
+                lastDebugStatus.value = "Suna: ${decision.userSaid} | Action: ${outcome.actionLog}"
+                updateNotif("Max: $finalReply")
 
-                brain.speakText(decision.reply)
+                // 7. Cartesia ki awaaz mein jawab (ya padhi gayi screen) bole
+                brain.speakText(finalReply)
             } catch (e: Exception) {
                 val err = "Error: ${e.message ?: "unknown"}"
                 lastDebugStatus.value = err
