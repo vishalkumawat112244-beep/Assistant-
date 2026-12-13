@@ -1,11 +1,16 @@
 package com.vishal.max
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.ToneGenerator
+import android.os.BatteryManager
+import android.os.Environment
+import android.os.StatFs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -16,6 +21,10 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class BrainStep(
@@ -111,16 +120,15 @@ class MaxBrain(private val context: Context) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
-        // Pehle Hindi app names ("यूट्यूब", "वाट्सएप", "सौपसी") ko English mein badlo!
         val normalized = normalizeHindiAppTerms(transcript)
 
-        // 1. Instant local command check (0ms LLM delay)
-        val fast = tryFastLocalCommand(transcript, normalized)
+        // 1. Instant local command check (Time, Battery, Storage, Brightness, Dark Mode, Incoming Call, Routines, Open App)
+        val fast = tryFastLocalCommand(transcript, normalized, memoryContext)
         if (fast != null) {
             return@withContext fast
         }
 
-        // 2. Direct Autonomous Agent routing (ek hi fast loop mein poora kaam)
+        // 2. Direct Autonomous Agent routing (Cross-app actions, search, follow, status, etc.)
         val directStep = BrainStep("screen_agent", normalized, "")
         return@withContext BrainDecision(
             userSaid = transcript,
@@ -158,11 +166,146 @@ class MaxBrain(private val context: Context) {
             .replace("ब्लैक", "Black")
     }
 
-    private fun tryFastLocalCommand(originalText: String, normalizedText: String): BrainDecision? {
+    private fun getBatteryReport(): String {
+        return try {
+            val ifilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            val batteryStatus = context.registerReceiver(null, ifilter)
+            val level = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val status = batteryStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val pct = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
+            val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            if (pct >= 0) {
+                if (isCharging) "बॉस, अभी बैटरी $pct प्रतिशत है और फोन चार्ज हो रहा है।"
+                else "बॉस, अभी फोन की बैटरी $pct प्रतिशत बची है।"
+            } else {
+                "बॉस, बैटरी की जानकारी नहीं मिल पाई।"
+            }
+        } catch (_: Exception) {
+            "बॉस, बैटरी चेक करने में दिक्कत आई।"
+        }
+    }
+
+    private fun getStorageReport(): String {
+        return try {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            val totalBytes = stat.blockCountLong * stat.blockSizeLong
+            val availBytes = stat.availableBlocksLong * stat.blockSizeLong
+            val totalGb = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0 * 1024.0))
+            val freeGb = String.format(Locale.US, "%.1f", availBytes / (1024.0 * 1024.0 * 1024.0))
+            "बॉस, आपके फोन में कुल $totalGb जीबी में से $freeGb जीबी स्टोरेज खाली है।"
+        } catch (_: Exception) {
+            "बॉस, स्टोरेज की जानकारी नहीं मिल पाई।"
+        }
+    }
+
+    private fun getTimeAndDateReport(): String {
+        val now = Date()
+        val timeStr = SimpleDateFormat("hh:mm a", Locale("hi", "IN")).format(now)
+        val dateStr = SimpleDateFormat("EEEE, d MMMM", Locale("hi", "IN")).format(now)
+        return "बॉस, अभी $timeStr बज रहे हैं और आज $dateStr है।"
+    }
+
+    private fun getHabitSuggestion(): String {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return when {
+            hour in 5..9 -> "सुबह का वक्त है, क्या आज वर्कआउट या काम की लिस्ट शुरू करें?"
+            hour in 17..20 -> "शाम के 6 बजने वाले हैं, क्या आप जिम या वर्कआउट करने वाले हैं?"
+            hour >= 22 -> "काफी रात हो गई है, क्या मैं डार्क मोड और साइलेंट सेट कर दूँ?"
+            else -> ""
+        }
+    }
+
+    private fun tryFastLocalCommand(
+        originalText: String,
+        normalizedText: String,
+        memoryContext: String
+    ): BrainDecision? {
         val lower = normalizedText.lowercase().trim()
             .replace(".", "")
             .replace(",", "")
             .replace("?", "")
+
+        // 1. Time / Date puchhne par
+        if (lower.contains("time kya") || lower.contains("kya time") || lower.contains("kitne baje") ||
+            lower.contains("samay kya") || lower.contains("टाइम क्या") || lower.contains("कितने बजे") ||
+            lower.contains("समय क्या") || lower.contains("तारीख") || lower.contains("date kya")
+        ) {
+            return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport())
+        }
+
+        // 2. Battery ki jankari
+        if (lower.contains("battery") || lower.contains("बैटरी") || lower.contains("चार्जिंग")) {
+            return BrainDecision(originalText, "chat", "", "", getBatteryReport())
+        }
+
+        // 3. Storage ki jankari
+        if (lower.contains("storage") || lower.contains("space") || lower.contains("memory kitni") ||
+            lower.contains("स्टोरेज") || lower.contains("मेमोरी कितनी") || lower.contains("जगह कितनी")
+        ) {
+            return BrainDecision(originalText, "chat", "", "", getStorageReport())
+        }
+
+        // 4. Smart Routine: "Good Morning" / "Good Night"
+        if (lower.contains("good morning") || lower.contains("गुड मॉर्निंग")) {
+            val routineReply = "गुड मॉर्निंग बॉस! ${getTimeAndDateReport()} ${getBatteryReport()} ${getHabitSuggestion()}"
+            return BrainDecision(originalText, "chat", "", "", routineReply)
+        }
+        if (lower.contains("good night") || lower.contains("गुड नाइट")) {
+            return BrainDecision(
+                originalText,
+                "dark_mode",
+                "on",
+                "",
+                "गुड नाइट बॉस! डार्क मोड ऑन कर दिया है, आराम कीजिए।"
+            )
+        }
+
+        // 5. Incoming Call Receive / Reject voice commands
+        if (lower.contains("call uthao") || lower.contains("call receive") || lower.contains("phone uthao") ||
+            lower.contains("कॉल उठाओ") || lower.contains("फोन उठाओ") || lower.contains("रिसीव करो")
+        ) {
+            return BrainDecision(originalText, "answer_call", "", "", "कॉल उठा ली है बॉस!")
+        }
+        if (lower.contains("call kaat") || lower.contains("call cut") || lower.contains("call reject") ||
+            lower.contains("कॉल काट") || lower.contains("फोन काट") || lower.contains("रिजेक्ट करो")
+        ) {
+            return BrainDecision(originalText, "reject_call", "", "", "कॉल काट दी है बॉस!")
+        }
+
+        // 6. Brightness Adjust
+        if (lower.contains("brightness") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी")) {
+            val mode = when {
+                lower.contains("full") || lower.contains("max") || lower.contains("100") || lower.contains("फुल") -> "max"
+                lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("कम") -> "down"
+                else -> "up"
+            }
+            return BrainDecision(originalText, "brightness", mode, "", "ब्राइटनेस एडजस्ट कर दी बॉस!")
+        }
+
+        // 7. Dark Mode Toggle
+        if (lower.contains("dark mode") || lower.contains("डार्क मोड") || lower.contains("night mode")) {
+            val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद") || lower.contains("हटा")) "off" else "on"
+            return BrainDecision(
+                originalText,
+                "dark_mode",
+                state,
+                "",
+                if (state == "on") "डार्क मोड ऑन कर दिया बॉस!" else "डार्क मोड बंद कर दिया बॉस!"
+            )
+        }
+
+        // 8. Instagram Story / Status Open
+        if (lower.contains("instagram") && (lower.contains("status") || lower.contains("story") || lower.contains("स्टेटस") || lower.contains("स्टोरी"))) {
+            return BrainDecision(
+                originalText,
+                "screen_agent",
+                "Open Instagram and click on 'Your story' at the top left to open Instagram story",
+                "",
+                "इंस्टाग्राम स्टोरी खोल रहा हूँ बॉस!"
+            )
+        }
 
         val isMulti = lower.contains("aur") || lower.contains("phir") || lower.contains("split") ||
             lower.contains("follow") || lower.contains("status") || lower.contains("download") ||
@@ -407,7 +550,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("language", "hi")
             .addFormDataPart(
                 "prompt",
-                "Open YouTube, Open WhatsApp, Open Instagram, Shopsy पर Black shoes सर्च करो, Meesho, Flipkart, ZArchiver ओपन करो, ब्लूटूथ ऑन करो, वाई-फाई ऑन करो."
+                "टाइम क्या हो रहा है, बैटरी कितनी है, स्टोरेज कितना खाली है, ब्राइटनेस बढ़ाओ, डार्क मोड ऑन करो, कॉल उठाओ, Instagram पर status open करो, Shopsy पर Black shoes सर्च करो."
             )
             .build()
 
