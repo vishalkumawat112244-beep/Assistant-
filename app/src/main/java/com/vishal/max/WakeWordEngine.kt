@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -22,12 +24,14 @@ class WakeWordEngine(
     private val onWakeDetected: () -> Unit
 ) : RecognitionListener {
 
+    private val handler = Handler(Looper.getMainLooper())
     private var model: Model? = null
     private var speechService: SpeechService? = null
-    private var isListeningWake = false
+    private var shouldListenWake = false
     private var lastTriggerMs = 0L
 
     fun start() {
+        shouldListenWake = true
         if (model != null) {
             resumeWakeWord()
             return
@@ -38,7 +42,9 @@ class WakeWordEngine(
             "model",
             { unpackedModel ->
                 model = unpackedModel
-                resumeWakeWord()
+                if (shouldListenWake) {
+                    resumeWakeWord()
+                }
             },
             { _ ->
             }
@@ -46,27 +52,29 @@ class WakeWordEngine(
     }
 
     fun resumeWakeWord() {
+        shouldListenWake = true
         val m = model ?: return
-        if (isListeningWake && speechService != null) return
-        stopWakeServiceOnly()
+        stopWakeServiceInternal()
         try {
-            val grammar = "[\"hey siri\", \"siri\", \"max\", \"[unk]\"]"
-            val rec = Recognizer(m, 16000.0f, grammar)
+            val rec = Recognizer(m, 16000.0f)
             val svc = SpeechService(rec, 16000.0f)
             svc.startListening(this)
             speechService = svc
-            isListeningWake = true
         } catch (_: Exception) {
-            isListeningWake = false
+            scheduleRestart()
         }
     }
 
     fun muteWhileSpeaking() {
-        stopWakeServiceOnly()
+        shouldListenWake = false
+        handler.removeCallbacksAndMessages(null)
+        stopWakeServiceInternal()
     }
 
     fun stop() {
-        stopWakeServiceOnly()
+        shouldListenWake = false
+        handler.removeCallbacksAndMessages(null)
+        stopWakeServiceInternal()
         try {
             model?.close()
         } catch (_: Exception) {
@@ -74,14 +82,23 @@ class WakeWordEngine(
         model = null
     }
 
-    private fun stopWakeServiceOnly() {
-        isListeningWake = false
+    private fun stopWakeServiceInternal() {
         try {
             speechService?.stop()
             speechService?.shutdown()
         } catch (_: Exception) {
         }
         speechService = null
+    }
+
+    private fun scheduleRestart() {
+        if (!shouldListenWake) return
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed({
+            if (shouldListenWake && speechService == null) {
+                resumeWakeWord()
+            }
+        }, 500L)
     }
 
     override fun onPartialResult(hypothesis: String?) {
@@ -97,25 +114,32 @@ class WakeWordEngine(
     }
 
     override fun onError(exception: Exception?) {
-        isListeningWake = false
+        stopWakeServiceInternal()
+        scheduleRestart()
     }
 
     override fun onTimeout() {
-        if (isListeningWake) {
-            resumeWakeWord()
-        }
+        stopWakeServiceInternal()
+        scheduleRestart()
     }
 
     private fun checkWakePhrase(jsonText: String?) {
-        if (jsonText.isNullOrBlank()) return
+        if (jsonText.isNullOrBlank() || !shouldListenWake) return
         try {
             val obj = JSONObject(jsonText)
-            val said = (obj.optString("partial", "") + " " + obj.optString("text", "")).lowercase()
-            if (said.contains("hey siri") || said.contains("siri")) {
+            val said = (obj.optString("partial", "") + " " + obj.optString("text", ""))
+                .lowercase()
+                .trim()
+
+            // Sirf "hey siri" par hi trigger hoga, aur koi naam nahi
+            val matched = said.contains("hey siri") || said.contains("he siri")
+
+            if (matched) {
                 val now = System.currentTimeMillis()
-                if (now - lastTriggerMs > 2500L) {
+                if (now - lastTriggerMs > 2000L) {
                     lastTriggerMs = now
-                    stopWakeServiceOnly()
+                    shouldListenWake = false
+                    stopWakeServiceInternal()
                     onWakeDetected()
                 }
             }
@@ -123,14 +147,14 @@ class WakeWordEngine(
         }
     }
 
-    suspend fun recordCommandAudio(maxDurationMs: Long = 4500L): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun recordCommandAudio(maxDurationMs: Long = 3800L): ByteArray? = withContext(Dispatchers.IO) {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val bufSize = maxOf(minBuf, 4096)
+        val bufSize = maxOf(minBuf, 3200)
 
         val recorder = try {
             AudioRecord(
@@ -170,10 +194,10 @@ class WakeWordEngine(
                         pcmOut.write((buffer[i].toInt() shr 8) and 0xFF)
                     }
                     val now = System.currentTimeMillis()
-                    if (frameMax > 520) {
+                    if (frameMax > 480) {
                         heardSpeech = true
                         lastSpeechMs = now
-                    } else if (heardSpeech && (now - lastSpeechMs) > 850L && (now - startMs) > 1300L) {
+                    } else if (heardSpeech && (now - lastSpeechMs) > 550L && (now - startMs) > 950L) {
                         break
                     }
                 }
@@ -187,7 +211,7 @@ class WakeWordEngine(
             recorder.release()
         }
 
-        if (peakAmplitude < 320 || pcmOut.size() < 3200) {
+        if (peakAmplitude < 280 || pcmOut.size() < 2400) {
             return@withContext null
         }
         return@withContext pcmToWav(pcmOut.toByteArray(), sampleRate)
