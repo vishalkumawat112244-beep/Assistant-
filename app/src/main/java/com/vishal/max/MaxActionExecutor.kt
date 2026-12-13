@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
@@ -29,7 +31,7 @@ class MaxActionExecutor(private val context: Context) {
             val res = executeSingle(step.action, step.target, step.extra, brain)
             results.add(res)
             if (i < steps.size - 1) {
-                delay(1100L)
+                delay(1200L)
             }
         }
         return results.joinToString(" -> ")
@@ -40,20 +42,74 @@ class MaxActionExecutor(private val context: Context) {
         val tgt = target.trim()
 
         return when (act) {
+            "nav_home" -> {
+                val svc = MaxAccessibilityService.instance
+                if (svc != null && svc.goHome()) {
+                    "Home screen par gaye"
+                } else {
+                    val home = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_HOME)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(home)
+                    "Home screen kholi"
+                }
+            }
+            "nav_back" -> {
+                val svc = MaxAccessibilityService.instance
+                if (svc != null && svc.goBack()) "Back kiya" else "Accessibility on karein Boss"
+            }
+            "nav_recents" -> {
+                val svc = MaxAccessibilityService.instance
+                if (svc != null && svc.openRecents()) "Recent apps khole" else "Accessibility on karein Boss"
+            }
+            "scroll" -> {
+                val svc = MaxAccessibilityService.instance
+                if (svc != null && svc.performSwipeDirection(tgt.ifBlank { "down" })) {
+                    "Screen $tgt scroll ki"
+                } else {
+                    "Accessibility on karein Boss"
+                }
+            }
+            "wifi" -> openQuickPanel(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_WIFI else Settings.ACTION_WIFI_SETTINGS, "Wi-Fi")
+            "bluetooth" -> openQuickPanel(Settings.ACTION_BLUETOOTH_SETTINGS, "Bluetooth")
+            "mobile_data" -> openQuickPanel(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIRELESS_SETTINGS, "Mobile Data")
+            "volume" -> adjustVolume(tgt.lowercase() != "down")
             "open_app" -> openApp(tgt)
             "split_screen" -> openSplitScreen(tgt)
             "youtube_play", "youtube_search" -> playOnYouTube(tgt)
-            "instagram_follow" -> followOnInstagram(tgt)
-            "whatsapp_status" -> postCurrentMediaToWhatsAppStatus()
-            "screen_agent" -> runUniversalScreenAgent(tgt, brain)
+            "screen_agent" -> runSpatialVisionAgent(tgt, brain)
             "google_search" -> searchOnGoogle(tgt)
             "call" -> callContactOrNumber(tgt)
             "whatsapp" -> sendWhatsApp(tgt, extra)
             "torch" -> setTorch(tgt.lowercase() != "off")
-            "brightness" -> openDisplaySettings()
             "read_screen" -> readScreen()
             "settings" -> openSettings()
             else -> "Baatcheet"
+        }
+    }
+
+    private fun openQuickPanel(panelAction: String, label: String): String {
+        return try {
+            val i = Intent(panelAction).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(i)
+            "$label panel khola"
+        } catch (_: Exception) {
+            openSettings()
+        }
+    }
+
+    private fun adjustVolume(up: Boolean): String {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val dir = if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
+            if (up) "Volume badhaya" else "Volume kam kiya"
+        } catch (_: Exception) {
+            "Volume error"
         }
     }
 
@@ -129,76 +185,50 @@ class MaxActionExecutor(private val context: Context) {
         openApp(app1)
         delay(1200L)
         if (svc != null && svc.triggerSplitScreen()) {
-            delay(900L)
+            delay(1000L)
             openApp(app2)
             return "$app1 aur $app2 Split Screen mein khole"
         } else {
             openApp(app2)
-            return "$app1 ke baad $app2 khola (Split screen ke liye Accessibility on karein)"
+            return "$app1 ke baad $app2 khola (Phone Settings mein Accessibility -> Max AI Screen Control ON karein)"
         }
     }
 
-    private fun followOnInstagram(username: String): String {
-        if (username.isNotBlank()) {
-            MaxAccessibilityService.scheduleInstagramFollow(username)
-        }
-        return openApp("instagram")
-    }
-
-    private fun postCurrentMediaToWhatsAppStatus(): String {
+    /**
+     * Spatial AI Vision Loop: Screen ka layout dekh kar 7 steps tak khud click, swipe, aur type karta hai
+     */
+    private suspend fun runSpatialVisionAgent(goal: String, brain: MaxBrain): String {
         val svc = MaxAccessibilityService.instance
-            ?: return "Accessibility permission chalu nahi hai Boss"
-        MaxAccessibilityService.scheduleWhatsAppStatusPost()
-        // Trigger immediate accessibility scan by performing a harmless check
-        val root = svc.rootInActiveWindow
-        if (root != null) {
-            val shareBtn = findShareNode(root)
-            if (shareBtn != null) {
-                shareBtn.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+            ?: return "Phone Settings mein Accessibility -> Max AI Screen Control ON karein Boss"
+
+        val history = mutableListOf<String>()
+        for (step in 1..7) {
+            val map = withContext(Dispatchers.Main) {
+                svc.captureSpatialScreenMap()
             }
-        }
-        return "WhatsApp Status par lagaya ja raha hai"
-    }
-
-    private fun findShareNode(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
-        if (node == null) return null
-        val t = node.text?.toString().orEmpty()
-        val d = node.contentDescription?.toString().orEmpty()
-        if (node.isClickable && (t.contains("Share", true) || d.contains("Share", true) || t.contains("शेयर"))) {
-            return node
-        }
-        for (i in 0 until node.childCount) {
-            val found = findShareNode(node.getChild(i))
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private suspend fun runUniversalScreenAgent(goal: String, brain: MaxBrain): String {
-        val svc = MaxAccessibilityService.instance
-            ?: return "Accessibility permission on karein Boss"
-
-        for (step in 1..4) {
-            val snapshot = withContext(Dispatchers.Main) {
-                svc.captureInteractiveScreenSnapshot()
-            }
-            if (snapshot.isBlank()) break
+            if (map.isBlank()) break
 
             val decision = withContext(Dispatchers.IO) {
-                brain.decideNextScreenStep(goal, snapshot, step)
+                brain.decideNextVisionStep(goal, map, history.joinToString("; "), step)
             } ?: break
 
             val op = decision.optString("op", "done")
             val nodeId = decision.optInt("node_id", -1)
+            val x = decision.optDouble("x", 0.0).toFloat()
+            val y = decision.optDouble("y", 0.0).toFloat()
+            val swipeDir = decision.optString("swipe_dir", "down")
             val text = decision.optString("text", "")
+            val thought = decision.optString("thought", op)
             val done = decision.optBoolean("done", false)
 
+            history.add("Step $step: $thought ($op)")
+
             if (op == "done" || done) {
-                return "Screen task '$goal' poora kiya"
+                return "Screen task poora: $thought"
             }
 
             withContext(Dispatchers.Main) {
-                svc.executeSnapshotAction(op, nodeId, text)
+                svc.executeVisionStep(op, nodeId, text, x, y, swipeDir)
             }
             delay(1300L)
         }
@@ -369,14 +399,6 @@ class MaxActionExecutor(private val context: Context) {
         } catch (_: Exception) {
             "Flashlight error"
         }
-    }
-
-    private fun openDisplaySettings(): String {
-        val i = Intent(Settings.ACTION_DISPLAY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(i)
-        return "Display Settings kholi"
     }
 
     private fun openSettings(): String {
