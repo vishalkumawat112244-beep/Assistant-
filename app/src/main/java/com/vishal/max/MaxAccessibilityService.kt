@@ -64,17 +64,21 @@ class MaxAccessibilityService : AccessibilityService() {
 
     fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
 
-    fun triggerSplitScreen(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+    fun openQuickSettingsShade(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+            performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
         } else {
-            false
+            performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
         }
     }
 
-    /**
-     * Screen ko kisi bhi disha mein swipe/scroll karta hai ("down", "up", "left", "right")
-     */
+    fun triggerSplitScreen(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            if (performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)) return true
+        }
+        return performGlobalAction(GLOBAL_ACTION_RECENTS)
+    }
+
     fun performSwipeDirection(direction: String, customYFraction: Float = 0.55f): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val dm = resources.displayMetrics
@@ -85,17 +89,14 @@ class MaxAccessibilityService : AccessibilityService() {
         val path = Path()
         when (direction.lowercase()) {
             "down", "neeche" -> {
-                // Neeche ka content dekhne ke liye upar swipe
                 path.moveTo(w * 0.5f, h * 0.72f)
                 path.lineTo(w * 0.5f, h * 0.28f)
             }
             "up", "upar" -> {
-                // Upar ka content dekhne ke liye neeche swipe
                 path.moveTo(w * 0.5f, h * 0.28f)
                 path.lineTo(w * 0.5f, h * 0.72f)
             }
             "left", "right_items" -> {
-                // Right side mein chhupe icons (jaise Share sheet apps) lane ke liye left swipe
                 path.moveTo(w * 0.85f, cy)
                 path.lineTo(w * 0.15f, cy)
             }
@@ -114,9 +115,6 @@ class MaxAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
-    /**
-     * Screen ke kisi bhi exact (x, y) pixel par tap karta hai
-     */
     fun tapAtCoordinates(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val path = Path().apply { moveTo(x, y) }
@@ -130,20 +128,23 @@ class MaxAccessibilityService : AccessibilityService() {
         if (task.isEmpty()) return
 
         val now = System.currentTimeMillis()
-        if (now - pendingTaskTimeMs > 15000L) {
+        if (now - pendingTaskTimeMs > 16000L) {
             pendingTaskType = ""
             return
         }
-        if (now - lastStepMs < 950L) return
+        if (now - lastStepMs < 1000L) return
 
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
 
         if (task == "youtube_play" && pkg.contains("youtube", ignoreCase = true)) {
-            if (now - pendingTaskTimeMs < 1400L) return
+            if (now - pendingTaskTimeMs < 1500L) return
             lastStepMs = now
-            if (clickFirstYouTubeVideo(root)) {
+            if (clickFirstRealYouTubeVideo(root)) {
                 pendingTaskType = ""
+            } else {
+                // Agar upar sirf ad dikh rahi ho toh thoda neeche scroll karo
+                performSwipeDirection("down")
             }
         } else if (task == "whatsapp_send" && pkg.contains("whatsapp", ignoreCase = true)) {
             if (now - pendingTaskTimeMs < 1100L) return
@@ -152,6 +153,45 @@ class MaxAccessibilityService : AccessibilityService() {
                 pendingTaskType = ""
             }
         }
+    }
+
+    /**
+     * Sponsored / Ad cards ko chhod kar sirf asli YouTube video par click karta hai
+     */
+    private fun clickFirstRealYouTubeVideo(root: AccessibilityNodeInfo): Boolean {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty()) {
+            val node = queue.removeFirst()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val lowerDesc = desc.lowercase()
+
+            val isAd = lowerDesc.contains("sponsored") ||
+                lowerDesc.contains("ad ·") ||
+                lowerDesc.contains("visit site") ||
+                lowerDesc.contains("install") ||
+                lowerDesc.contains("shop now") ||
+                lowerDesc.contains("google flow")
+
+            val hasVideoDuration = lowerDesc.contains("minute") ||
+                lowerDesc.contains("second") ||
+                lowerDesc.contains("views") ||
+                lowerDesc.contains("ago") ||
+                Regex("\\b\\d{1,2}:\\d{2}\\b").containsMatchIn(lowerDesc)
+
+            if (node.isClickable && desc.length > 20 && !isAd && hasVideoDuration &&
+                !lowerDesc.contains("search") &&
+                !lowerDesc.contains("voice") &&
+                !lowerDesc.contains("navigate") &&
+                !lowerDesc.contains("filter")
+            ) {
+                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return false
     }
 
     // ==================== Spatial AI Vision Screen Map ====================
@@ -182,10 +222,9 @@ class MaxAccessibilityService : AccessibilityService() {
                 .append(cls)
                 .append(" | label=\"").append(label.take(70)).append("\"")
                 .append(" | center=(").append(rect.centerX()).append(",").append(rect.centerY()).append(")")
-                .append(" | bounds=[").append(rect.left).append(",").append(rect.top).append(",").append(rect.right).append(",").append(rect.bottom).append("]")
                 .append(" | click=").append(n.isClickable)
                 .append(" | edit=").append(n.isEditable)
-                .append(" | scroll=").append(n.isScrollable)
+                .append(" | checked=").append(n.isChecked)
                 .append("\n")
         }
         return sb.toString()
@@ -234,7 +273,7 @@ class MaxAccessibilityService : AccessibilityService() {
     }
 
     private fun collectMeaningfulNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || out.size >= 60) return
+        if (node == null || out.size >= 65) return
         val t = node.text?.toString()?.trim().orEmpty()
         val d = node.contentDescription?.toString()?.trim().orEmpty()
         val isUseful = node.isClickable || node.isEditable || node.isScrollable || t.isNotEmpty() || d.isNotEmpty()
@@ -281,27 +320,6 @@ class MaxAccessibilityService : AccessibilityService() {
             depth++
         }
         return node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
-    }
-
-    private fun clickFirstYouTubeVideo(root: AccessibilityNodeInfo): Boolean {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            val desc = node.contentDescription?.toString().orEmpty()
-            if (node.isClickable && desc.length > 25 &&
-                !desc.contains("Search", ignoreCase = true) &&
-                !desc.contains("Voice", ignoreCase = true) &&
-                !desc.contains("Navigate", ignoreCase = true) &&
-                !desc.contains("Filter", ignoreCase = true)
-            ) {
-                return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        return false
     }
 
     private fun performWhatsAppSend(root: AccessibilityNodeInfo, msg: String): Boolean {
