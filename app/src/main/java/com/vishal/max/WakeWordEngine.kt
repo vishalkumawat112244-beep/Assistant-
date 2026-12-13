@@ -1,86 +1,72 @@
 package com.vishal.max
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener
+import org.vosk.android.SpeechService
+import org.vosk.android.StorageService
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.sqrt
+import kotlin.math.abs
 
 class WakeWordEngine(
     private val context: Context,
-    private val onWakeWordDetected: () -> Unit
-) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val onWakeDetected: () -> Unit
+) : RecognitionListener {
+
     private var model: Model? = null
-    private var listenJob: Job? = null
-
-    @Volatile
-    private var mode = 0 // 0 = wake word ("hey siri"), 1 = muted (speaking), 2 = recording command WAV
-
-    @Volatile
-    private var ignoreUntilMs = 0L
-
-    @Volatile
-    private var audioDeferred: CompletableDeferred<ByteArray?>? = null
+    private var speechService: SpeechService? = null
+    private var isListeningWake = false
+    private var lastTriggerMs = 0L
 
     fun start() {
-        if (listenJob?.isActive == true) return
-        listenJob = scope.launch {
-            val loadedModel = ensureModelLoaded() ?: return@launch
-            runLoop(loadedModel)
+        if (model != null) {
+            resumeWakeWord()
+            return
+        }
+        StorageService.unpack(
+            context,
+            "vosk-model-small-en-in-0.4",
+            "model",
+            { unpackedModel ->
+                model = unpackedModel
+                resumeWakeWord()
+            },
+            { _ ->
+            }
+        )
+    }
+
+    fun resumeWakeWord() {
+        val m = model ?: return
+        if (isListeningWake && speechService != null) return
+        stopWakeServiceOnly()
+        try {
+            val grammar = "[\"hey siri\", \"siri\", \"max\", \"[unk]\"]"
+            val rec = Recognizer(m, 16000.0f, grammar)
+            val svc = SpeechService(rec, 16000.0f)
+            svc.startListening(this)
+            speechService = svc
+            isListeningWake = true
+        } catch (_: Exception) {
+            isListeningWake = false
         }
     }
 
     fun muteWhileSpeaking() {
-        mode = 1
-    }
-
-    fun resumeWakeWord() {
-        audioDeferred?.complete(null)
-        audioDeferred = null
-        ignoreUntilMs = System.currentTimeMillis() + 500L
-        mode = 0
-    }
-
-    /**
-     * Usi chalte hue mic se Hindi + English command ki WAV audio record kare (bina kisi beep ke)
-     */
-    suspend fun recordCommandAudio(timeoutMs: Long = 8500L): ByteArray? {
-        val def = CompletableDeferred<ByteArray?>()
-        audioDeferred = def
-        ignoreUntilMs = System.currentTimeMillis() + 100L
-        mode = 2
-        val result = withTimeoutOrNull(timeoutMs) {
-            def.await()
-        }
-        audioDeferred = null
-        mode = 1
-        return result
+        stopWakeServiceOnly()
     }
 
     fun stop() {
-        mode = 1
-        audioDeferred?.complete(null)
-        listenJob?.cancel()
-        listenJob = null
+        stopWakeServiceOnly()
         try {
             model?.close()
         } catch (_: Exception) {
@@ -88,145 +74,107 @@ class WakeWordEngine(
         model = null
     }
 
-    private fun ensureModelLoaded(): Model? {
-        model?.let { return it }
-        return try {
-            val targetDir = File(context.filesDir, "vosk-model-en-us")
-            if (!File(targetDir, "conf").exists()) {
-                targetDir.deleteRecursively()
-                copyAssetFolder("model-en-us", targetDir)
-            }
-            val m = Model(targetDir.absolutePath)
-            model = m
-            m
+    private fun stopWakeServiceOnly() {
+        isListeningWake = false
+        try {
+            speechService?.stop()
+            speechService?.shutdown()
         } catch (_: Exception) {
-            null
+        }
+        speechService = null
+    }
+
+    override fun onPartialResult(hypothesis: String?) {
+        checkWakePhrase(hypothesis)
+    }
+
+    override fun onResult(hypothesis: String?) {
+        checkWakePhrase(hypothesis)
+    }
+
+    override fun onFinalResult(hypothesis: String?) {
+        checkWakePhrase(hypothesis)
+    }
+
+    override fun onError(exception: Exception?) {
+        isListeningWake = false
+    }
+
+    override fun onTimeout() {
+        if (isListeningWake) {
+            resumeWakeWord()
         }
     }
 
-    private fun copyAssetFolder(assetPath: String, outDir: File) {
-        val entries = context.assets.list(assetPath) ?: return
-        if (entries.isEmpty()) {
-            outDir.parentFile?.mkdirs()
-            context.assets.open(assetPath).use { input ->
-                FileOutputStream(outDir).use { output ->
-                    input.copyTo(output)
+    private fun checkWakePhrase(jsonText: String?) {
+        if (jsonText.isNullOrBlank()) return
+        try {
+            val obj = JSONObject(jsonText)
+            val said = (obj.optString("partial", "") + " " + obj.optString("text", "")).lowercase()
+            if (said.contains("hey siri") || said.contains("siri")) {
+                val now = System.currentTimeMillis()
+                if (now - lastTriggerMs > 2500L) {
+                    lastTriggerMs = now
+                    stopWakeServiceOnly()
+                    onWakeDetected()
                 }
             }
-        } else {
-            outDir.mkdirs()
-            for (entry in entries) {
-                copyAssetFolder("$assetPath/$entry", File(outDir, entry))
-            }
+        } catch (_: Exception) {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private suspend fun runLoop(voskModel: Model) {
+    suspend fun recordCommandAudio(maxDurationMs: Long = 4500L): ByteArray? = withContext(Dispatchers.IO) {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        if (minBuf <= 0) return
+        val bufSize = maxOf(minBuf, 4096)
 
-        // Vosk sirf wake-word "hey siri" ke liye chalega
-        val wakeGrammar = "[\"hey siri\", \"[unk]\"]"
-        val wakeRecognizer = try {
-            Recognizer(voskModel, sampleRate.toFloat(), wakeGrammar)
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufSize
+            )
         } catch (_: Exception) {
-            return
+            return@withContext null
         }
-
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
 
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            wakeRecognizer.close()
             recorder.release()
-            return
+            return@withContext null
         }
 
-        val buf = ShortArray(minBuf / 2)
-        var lastTriggerMs = 0L
-        var lastMode = 0
-
-        val pcmBuffer = ByteArrayOutputStream()
-        var speechDetected = false
-        var silenceMs = 0L
-        var recordDurationMs = 0L
+        val pcmOut = ByteArrayOutputStream()
+        val buffer = ShortArray(bufSize / 2)
+        var peakAmplitude = 0
+        var heardSpeech = false
+        var lastSpeechMs = System.currentTimeMillis()
+        val startMs = System.currentTimeMillis()
 
         try {
             recorder.startRecording()
-            while (scope.isActive) {
-                val read = recorder.read(buf, 0, buf.size)
-                if (read <= 0) {
-                    delay(20L)
-                    continue
-                }
-
-                val curMode = mode
-                if (curMode != lastMode) {
-                    wakeRecognizer.reset()
-                    pcmBuffer.reset()
-                    speechDetected = false
-                    silenceMs = 0L
-                    recordDurationMs = 0L
-                    lastMode = curMode
-                }
-
-                val now = System.currentTimeMillis()
-                if (curMode == 1 || now < ignoreUntilMs) {
-                    continue
-                }
-
-                if (curMode == 0) {
-                    val isFinal = wakeRecognizer.acceptWaveForm(buf, read)
-                    val jsonStr = if (isFinal) wakeRecognizer.result else wakeRecognizer.partialResult
-                    val text = extractText(jsonStr, isFinal).lowercase().trim()
-
-                    if (text.contains("hey siri") && (now - lastTriggerMs > 3000L)) {
-                        lastTriggerMs = now
-                        mode = 1
-                        wakeRecognizer.reset()
-                        onWakeWordDetected()
-                    }
-                } else if (curMode == 2) {
-                    val chunkMs = (read * 1000L) / sampleRate
-                    recordDurationMs += chunkMs
-
-                    var sumSq = 0.0
-                    val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
+            while (System.currentTimeMillis() - startMs < maxDurationMs) {
+                val read = recorder.read(buffer, 0, buffer.size)
+                if (read > 0) {
+                    var frameMax = 0
                     for (i in 0 until read) {
-                        val s = buf[i]
-                        sumSq += s.toDouble() * s.toDouble()
-                        byteBuf.putShort(s)
+                        val v = abs(buffer[i].toInt())
+                        if (v > frameMax) frameMax = v
+                        if (v > peakAmplitude) peakAmplitude = v
+                        pcmOut.write(buffer[i].toInt() and 0xFF)
+                        pcmOut.write((buffer[i].toInt() shr 8) and 0xFF)
                     }
-                    pcmBuffer.write(byteBuf.array())
-
-                    val rms = sqrt(sumSq / read)
-                    if (rms > 200.0) {
-                        speechDetected = true
-                        silenceMs = 0L
-                    } else {
-                        silenceMs += chunkMs
-                    }
-
-                    // User ne bola aur ab 1.2s se chup hai -> WAV complete!
-                    if (speechDetected && recordDurationMs >= 1600L && silenceMs >= 1200L) {
-                        val wav = pcmToWav(pcmBuffer.toByteArray(), sampleRate)
-                        mode = 1
-                        audioDeferred?.complete(wav)
-                    } else if (!speechDetected && recordDurationMs >= 5000L) {
-                        // 5 second tak bilkul shanti rahi
-                        mode = 1
-                        audioDeferred?.complete(null)
+                    val now = System.currentTimeMillis()
+                    if (frameMax > 520) {
+                        heardSpeech = true
+                        lastSpeechMs = now
+                    } else if (heardSpeech && (now - lastSpeechMs) > 850L && (now - startMs) > 1300L) {
+                        break
                     }
                 }
             }
@@ -237,27 +185,23 @@ class WakeWordEngine(
             } catch (_: Exception) {
             }
             recorder.release()
-            wakeRecognizer.close()
         }
+
+        if (peakAmplitude < 320 || pcmOut.size() < 3200) {
+            return@withContext null
+        }
+        return@withContext pcmToWav(pcmOut.toByteArray(), sampleRate)
     }
 
-    private fun extractText(jsonStr: String, isFinal: Boolean): String {
-        return try {
-            val obj = JSONObject(jsonStr)
-            if (isFinal) obj.optString("text", "") else obj.optString("partial", "")
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
-    private fun pcmToWav(pcm: ByteArray, sampleRate: Int): ByteArray {
-        val totalDataLen = pcm.size + 36
+    private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
+        val totalDataLen = pcmData.size + 36
         val byteRate = sampleRate * 2
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray())
+
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
         header.putInt(totalDataLen)
-        header.put("WAVE".toByteArray())
-        header.put("fmt ".toByteArray())
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
         header.putInt(16)
         header.putShort(1)
         header.putShort(1)
@@ -265,12 +209,12 @@ class WakeWordEngine(
         header.putInt(byteRate)
         header.putShort(2)
         header.putShort(16)
-        header.put("data".toByteArray())
-        header.putInt(pcm.size)
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(pcmData.size)
 
-        val out = ByteArrayOutputStream(44 + pcm.size)
-        out.write(header.array())
-        out.write(pcm)
-        return out.toByteArray()
+        val out = ByteArray(44 + pcmData.size)
+        System.arraycopy(header.array(), 0, out, 0, 44)
+        System.arraycopy(pcmData, 0, out, 44, pcmData.size)
+        return out
     }
 }
