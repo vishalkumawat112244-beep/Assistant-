@@ -131,6 +131,7 @@ class MaxBrain(private val context: Context) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
+        // Bina LLM ke seedhe 0.1s mein chalne wale instant commands
         val fast = tryFastLocalCommand(transcript)
         if (fast != null) {
             return@withContext fast
@@ -141,40 +142,76 @@ class MaxBrain(private val context: Context) {
 
     private fun tryFastLocalCommand(spokenText: String): BrainDecision? {
         val lower = spokenText.lowercase().trim()
-        // Agar multi-step ("aur", "phir", "split", "follow", "status", "download", "search") hai toh Llama ko bhejo
-        val isComplex = lower.contains("aur") || lower.contains("or ") || lower.contains("phir") ||
-            lower.contains("split") || lower.contains("follow") || lower.contains("status") ||
-            lower.contains("download") || lower.contains("search") || lower.contains("par ") ||
-            lower.contains("pe ") || lower.contains("mein") || lower.contains("andar")
+            .replace(".", "")
+            .replace(",", "")
+            .replace("?", "")
 
-        if (lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen par kya") || lower.contains("screen dekho")) {
-            return BrainDecision(spokenText, "read_screen", "", "", "ठीक है बॉस, स्क्रीन पढ़कर बताता हूँ।")
-        }
+        val isMulti = lower.contains("aur") || lower.contains("phir") || lower.contains("split") ||
+            lower.contains("follow") || lower.contains("status") || lower.contains("download") ||
+            lower.contains("search")
 
-        if (isComplex) return null
+        // 1. Instant System Navigation & Gestures (Bina soche samjhe)
+        if (!isMulti) {
+            if (lower == "home" || lower == "home screen" || lower.contains("home par") || lower.contains("home pe") || lower.contains("home jao")) {
+                return BrainDecision(spokenText, "nav_home", "", "", "लो बॉस, होम स्क्रीन आ गई!")
+            }
+            if (lower == "back" || lower == "back karo" || lower == "peeche" || lower == "peeche jao" || lower == "wapas") {
+                return BrainDecision(spokenText, "nav_back", "", "", "बैक कर दिया बॉस!")
+            }
+            if (lower.contains("recent")) {
+                return BrainDecision(spokenText, "nav_recents", "", "", "रीसेंट ऐप्स खोल दिए बॉस!")
+            }
+            if (lower.contains("scroll") || lower.contains("swipe")) {
+                val dir = when {
+                    lower.contains("up") || lower.contains("upar") -> "up"
+                    lower.contains("left") || lower.contains("baaye") -> "left"
+                    lower.contains("right") || lower.contains("daaye") -> "right"
+                    else -> "down"
+                }
+                return BrainDecision(spokenText, "scroll", dir, "", "स्क्रॉल कर दिया बॉस!")
+            }
+            if (lower.contains("wi-fi") || lower.contains("wifi")) {
+                val state = if (lower.contains("off") || lower.contains("band")) "off" else "on"
+                return BrainDecision(spokenText, "wifi", state, "", "लो बॉस, वाई-फाई सेटिंग खोल दी!")
+            }
+            if (lower.contains("bluetooth")) {
+                val state = if (lower.contains("off") || lower.contains("band")) "off" else "on"
+                return BrainDecision(spokenText, "bluetooth", state, "", "लो बॉस, ब्लूटूथ सेटिंग खोल दी!")
+            }
+            if (lower.contains("mobile data") || lower.contains("internet on") || lower.contains("data on") || lower.contains("data off")) {
+                return BrainDecision(spokenText, "mobile_data", "", "", "लो बॉस, मोबाइल डेटा पैनल खोल दिया!")
+            }
+            if (lower.contains("volume")) {
+                val dir = if (lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("mute")) "down" else "up"
+                return BrainDecision(spokenText, "volume", dir, "", "आवाज़ एडजस्ट कर दी बॉस!")
+            }
+            if (lower.contains("flashlight") || lower.contains("torch")) {
+                val off = lower.contains("off") || lower.contains("band")
+                return if (off) {
+                    BrainDecision(spokenText, "torch", "off", "", "लो बॉस, फ्लैशलाइट बंद कर दी!")
+                } else {
+                    BrainDecision(spokenText, "torch", "on", "", "लो बॉस, फ्लैशलाइट जला दी!")
+                }
+            }
+            if (lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen par kya") || lower.contains("screen dekho")) {
+                return BrainDecision(spokenText, "read_screen", "", "", "ठीक है बॉस, स्क्रीन पढ़कर बताता हूँ।")
+            }
 
-        val hasOpenWord = lower.contains("open") || lower.contains("kholo") || lower.contains("khol") || lower.contains("chalu")
-        if (hasOpenWord && (lower.contains("gallery") || lower.contains("galery") || lower.contains("photos"))) {
-            return BrainDecision(spokenText, "open_app", "gallery", "", "लो बॉस, गैलरी खोल दी!")
-        }
-        if (hasOpenWord && lower.contains("youtube") && !lower.contains("studio")) {
-            return BrainDecision(spokenText, "open_app", "youtube", "", "लो बॉस, झटपट यूट्यूब खोल दिया!")
-        }
-        if (hasOpenWord && lower.contains("whatsapp")) {
-            return BrainDecision(spokenText, "open_app", "whatsapp", "", "लो बॉस, व्हाट्सएप हाज़िर है!")
-        }
-        if (hasOpenWord && lower.contains("instagram")) {
-            return BrainDecision(spokenText, "open_app", "instagram", "", "लो बॉस, इंस्टाग्राम खोल दिया!")
-        }
-        if (hasOpenWord && lower.contains("camera")) {
-            return BrainDecision(spokenText, "open_app", "camera", "", "लो बॉस, कैमरा तैयार है, स्माइल प्लीज़!")
-        }
-        if (lower.contains("flashlight") || lower.contains("torch")) {
-            val off = lower.contains("off") || lower.contains("band")
-            return if (off) {
-                BrainDecision(spokenText, "torch", "off", "", "लो बॉस, फ्लैशलाइट बंद कर दी!")
-            } else {
-                BrainDecision(spokenText, "torch", "on", "", "लो बॉस, फ्लैशलाइट जला दी!")
+            val hasOpenWord = lower.contains("open") || lower.contains("kholo") || lower.contains("khol") || lower.contains("chalu")
+            if (hasOpenWord && (lower.contains("gallery") || lower.contains("galery") || lower.contains("photos"))) {
+                return BrainDecision(spokenText, "open_app", "gallery", "", "लो बॉस, गैलरी खोल दी!")
+            }
+            if (hasOpenWord && lower.contains("youtube") && !lower.contains("studio")) {
+                return BrainDecision(spokenText, "open_app", "youtube", "", "लो बॉस, झटपट यूट्यूब खोल दिया!")
+            }
+            if (hasOpenWord && lower.contains("whatsapp")) {
+                return BrainDecision(spokenText, "open_app", "whatsapp", "", "लो बॉस, व्हाट्सएप हाज़िर है!")
+            }
+            if (hasOpenWord && lower.contains("instagram")) {
+                return BrainDecision(spokenText, "open_app", "instagram", "", "लो बॉस, इंस्टाग्राम खोल दिया!")
+            }
+            if (hasOpenWord && lower.contains("camera")) {
+                return BrainDecision(spokenText, "open_app", "camera", "", "लो बॉस, कैमरा तैयार है, स्माइल प्लीज़!")
             }
         }
         return null
@@ -245,7 +282,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("model", "whisper-large-v3-turbo")
             .addFormDataPart(
                 "prompt",
-                "Indian user speaking Hindi and English mixed (Hinglish). Examples: Gallery open karo, Ise WhatsApp status laga do, YouTube aur Instagram split screen mein open karo, Instagram par Vishal Kumawat search karke follow karo, Mummy ko call karo, Is app mein search karke download karo."
+                "Indian user speaking Hindi and English mixed (Hinglish). Examples: Home screen, Back karo, Scroll karo, Wi-Fi on karo, Bluetooth on karo, Ise WhatsApp par status laga do, Instagram aur WhatsApp split screen mein open karo, Play Store open karke Instagram search karo, Mummy ko call karo."
             )
             .build()
 
@@ -289,16 +326,20 @@ Tum Max ho, ek smart, energetic aur chulbula Indian AI phone assistant jo Hindi 
 Tum single action YA multi-step actions (steps array) chala sakte ho!
 Available actions:
 - "open_app": target = app name (youtube, instagram, whatsapp, gallery, camera, play store, settings, ya koi bhi app naam)
-- "split_screen": target = "app1|app2" (jaise "youtube|instagram" - dono apps split screen mein kholne ke liye)
-- "youtube_play": target = song/video search query (YouTube khol kar pehla video auto-play karega)
-- "instagram_follow": target = username/name (Instagram khol kar search karega aur pehli ID follow karega)
-- "whatsapp_status": target = "" (jo photo/video abhi gallery/screen par khuli hai use WhatsApp Status par lagayega)
+- "split_screen": target = "app1|app2" (jaise "instagram|whatsapp" - dono apps split screen mein kholne ke liye)
+- "youtube_play": target = song/video search query
+- "screen_agent": target = poora goal (jab user kisi bhi app ya screen par kuchh search, click, follow, status lagana, ya download karne ko kahe)
 - "whatsapp": target = contact name/number, extra = message text
 - "call": target = contact name/number
-- "screen_agent": target = user ka goal (jab user kisi bhi app ke andar screen dekh kar search, click, ya download karne ko kahe)
+- "nav_home": target = ""
+- "nav_back": target = ""
+- "scroll": target = "down | up | left | right"
+- "wifi": target = "on | off"
+- "bluetooth": target = "on | off"
+- "mobile_data": target = ""
+- "volume": target = "up | down"
+- "torch": target = "on | off"
 - "google_search": target = search query
-- "torch": target = "on" ya "off"
-- "brightness": target = "up" ya "down"
 - "read_screen": target = ""
 - "chat": target = ""
 
@@ -315,11 +356,10 @@ SIRF ek valid JSON object return karo (bina ```json markdown ke):
 }
 
 Examples:
-- "Pehle YouTube open karo phir Instagram open karo split screen mein" -> {"user_said":"$spokenText","action":"split_screen","target":"youtube|instagram","extra":"","steps":[{"action":"split_screen","target":"youtube|instagram","extra":""}],"reply":"लो बॉस, यूट्यूब और इंस्टाग्राम दोनों को स्प्लिट स्क्रीन में खोल रहा हूँ!"}
-- "Gallery open karo" -> {"user_said":"$spokenText","action":"open_app","target":"gallery","extra":"","steps":[{"action":"open_app","target":"gallery","extra":""}],"reply":"लो बॉस, गैलरी खोल दी!"}
-- "Ise mere WhatsApp par status laga do" -> {"user_said":"$spokenText","action":"whatsapp_status","target":"","extra":"","steps":[{"action":"whatsapp_status","target":"","extra":""}],"reply":"अभी इसे आपके व्हाट्सएप स्टेटस पर लगा देता हूँ बॉस!"}
-- "Instagram open karo Vishal Kumawat search karke pehli ID follow karo" -> {"user_said":"$spokenText","action":"instagram_follow","target":"Vishal Kumawat","extra":"","steps":[{"action":"instagram_follow","target":"Vishal Kumawat","extra":""}],"reply":"ठीक है बॉस, इंस्टाग्राम पर विशाल कुमावत को सर्च करके फॉलो कर रहा हूँ!"}
-- "Is app mein Arijit Singh search karke download karo" -> {"user_said":"$spokenText","action":"screen_agent","target":"Arijit Singh search karke download karo","extra":"","steps":[{"action":"screen_agent","target":"Arijit Singh search karke download karo","extra":""}],"reply":"समझ गया बॉस, स्क्रीन देखकर सर्च और डाउनलोड कर रहा हूँ!"}
+- "Play Store open karke search box mein Instagram search karo" -> {"user_said":"$spokenText","action":"open_app","target":"play store","extra":"","steps":[{"action":"open_app","target":"play store","extra":""},{"action":"screen_agent","target":"Search box par click karke Instagram type karo aur search karo","extra":""}],"reply":"लो बॉस, प्ले स्टोर खोल कर इंस्टाग्राम सर्च कर रहा हूँ!"}
+- "Is photo ko WhatsApp par status laga do" -> {"user_said":"$spokenText","action":"screen_agent","target":"Is photo ko WhatsApp par My Status laga kar send karo (agar Share button dikhe toh pehle Share dabao, phir horizontal swipe karke WhatsApp dhoondho)","extra":"","steps":[{"action":"screen_agent","target":"Is photo ko WhatsApp par My Status laga kar send karo","extra":""}],"reply":"अभी इसे आपके व्हाट्सएप स्टेटस पर लगा देता हूँ बॉस!"}
+- "Instagram aur WhatsApp dono ko split screen mein open karo" -> {"user_said":"$spokenText","action":"split_screen","target":"instagram|whatsapp","extra":"","steps":[{"action":"split_screen","target":"instagram|whatsapp","extra":""}],"reply":"लो बॉस, इंस्टाग्राम और व्हाट्सएप दोनों को स्प्लिट स्क्रीन में खोल रहा हूँ!"}
+- "Instagram open karo Vishal Kumawat search karke follow karo" -> {"user_said":"$spokenText","action":"open_app","target":"instagram","extra":"","steps":[{"action":"open_app","target":"instagram","extra":""},{"action":"screen_agent","target":"Search par click karke Vishal Kumawat search karo aur pehli profile khol kar Follow dabao","extra":""}],"reply":"ठीक है बॉस, इंस्टाग्राम पर विशाल कुमावत को सर्च करके फॉलो कर रहा हूँ!"}
         """.trimIndent()
 
         val chatUrl = HttpUrl.Builder()
@@ -346,7 +386,7 @@ Examples:
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
-                put("temperature", 0.35)
+                put("temperature", 0.3)
             }
 
             val req = Request.Builder()
@@ -387,9 +427,9 @@ Examples:
     }
 
     /**
-     * Universal AI Screen Agent: Live screen ke buttons/inputs dekh kar agla step (tap ya type) decide karta hai
+     * Spatial AI Vision Agent: Screen ke saare elements + X,Y coordinates dekh kar khud decision leta hai
      */
-    fun decideNextScreenStep(goal: String, screenSnapshot: String, stepIndex: Int): JSONObject? {
+    fun decideNextVisionStep(goal: String, spatialScreenMap: String, historyLog: String, stepNum: Int): JSONObject? {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return null
 
@@ -403,24 +443,33 @@ Examples:
             .build()
 
         val prompt = """
-Tum ek Android UI Automation Agent ho.
-User ka goal hai: "$goal"
-Abhi step #$stepIndex chal raha hai.
-Current screen par ye UI elements dikh rahe hain (har element ka index [id], type, text/desc, editable/clickable diya hai):
-$screenSnapshot
+Tum ek Intelligent Android Accessibility Vision Agent ho. Tum screen ka poora spatial layout (elements, labels, aur exact X,Y coordinates) dekh kar khud action le sakte ho.
 
-Decide karo ki goal poora karne ke liye abhi kya karna hai. SIRF valid JSON return karo:
+USER GOAL: "$goal"
+STEP NUMBER: $stepNum
+PREVIOUS ACTIONS TAKEN: $historyLog
+
+CURRENT SCREEN LAYOUT:
+$spatialScreenMap
+
+Analyze karo ki screen par kya khula hai aur goal poora karne ke liye abhi sabse sahi action kya hoga.
+SIRF valid JSON return karo (bina markdown ke):
 {
-  "op": "click | type | back | done",
-  "node_id": 0,
-  "text": "agar op 'type' ho toh kya likhna hai, warna khali",
+  "thought": "chhota reasoning ki screen par kya dikh raha hai aur kya karna hai",
+  "op": "click | tap_xy | type | swipe | back | home | done",
+  "node_id": -1,
+  "x": 0,
+  "y": 0,
+  "swipe_dir": "down | up | left | right",
+  "text": "",
   "done": false
 }
-Rules:
-- Agar pehle search icon/bar par click karna ho toh op="click" aur uska node_id do.
-- Agar EditText box khula ho toh op="type", uska node_id, aur text mein search query do.
-- Agar result dikh raha ho ya Download/Follow/Share/Send button dikh raha ho toh op="click" aur uska node_id do.
-- Agar goal poora ho gaya ho toh op="done", done=true do.
+
+Important Rules:
+1. Agar target button/icon screen par dikh raha hai toh op="click" aur uska node_id do (ya agar node clickable=false ho toh op="tap_xy" aur uske center ke x, y coordinates do).
+2. Agar Share Sheet khuli hai aur "WhatsApp" abhi screen par nahi dikh raha (jaise Quick Share, Gmail dikh rahe hain), toh neeche wali apps row par op="swipe", swipe_dir="left", aur us row ka y coordinate do taaki right side mein chhupa WhatsApp icon saamne aa jaye!
+3. Agar search icon dikh raha hai toh pehle us par click karo; jab EditText khule toh op="type" aur text mein search query do.
+4. Agar goal poora ho chuka hai toh op="done", done=true do.
         """.trimIndent()
 
         val messages = JSONArray().apply {
@@ -482,7 +531,7 @@ Rules:
                     val s = stepsArr.optJSONObject(i) ?: continue
                     val sa = s.optString("action", "")
                     if (sa.isNotBlank()) {
-                         stepsList.add(BrainStep(sa, s.optString("target", ""), s.optString("extra", "")))
+                        stepsList.add(BrainStep(sa, s.optString("target", ""), s.optString("extra", "")))
                     }
                 }
             }
