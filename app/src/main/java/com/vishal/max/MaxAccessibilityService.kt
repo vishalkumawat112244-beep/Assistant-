@@ -1,11 +1,7 @@
 package com.vishal.max
 
 import android.accessibilityservice.AccessibilityService
-import android.content.Context
 import android.graphics.PixelFormat
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -19,98 +15,40 @@ class MaxAccessibilityService : AccessibilityService() {
         var instance: MaxAccessibilityService? = null
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var wm: WindowManager? = null
-    private var glowView: EdgeGlowView? = null
+    @Volatile
     var activeAgent: MaxAgent? = null
+
+    private var windowManager: WindowManager? = null
+    private var trustedGlowView: EdgeGlowView? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-    }
-
-    override fun onDestroy() {
-        hideTrustedOverlay()
-        if (instance == this) instance = null
-        super.onDestroy()
-    }
-
-    override fun onInterrupt() {
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     }
 
-    fun showTrustedOverlay(thinking: Boolean) {
-        mainHandler.post {
-            val existing = glowView
-            if (existing != null) {
-                existing.isThinking = thinking
-                existing.invalidate()
-                return@post
-            }
-            val manager = wm ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
-            wm = manager
-            val d = resources.displayMetrics.density
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
-
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                (122f * d).toInt(),
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-            )
-            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-
-            val gv = EdgeGlowView(this)
-            gv.isThinking = thinking
-            try {
-                manager.addView(gv, lp)
-                glowView = gv
-            } catch (_: Exception) {
-            }
-        }
+    override fun onInterrupt() {
     }
 
-    fun setOverlayPassThrough(passThrough: Boolean) {
-        mainHandler.post {
-            val gv = glowView ?: return@post
-            val manager = wm ?: return@post
-            val lp = gv.layoutParams as? WindowManager.LayoutParams ?: return@post
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            try {
-                manager.updateViewLayout(gv, lp)
-            } catch (_: Exception) {
-            }
+    override fun onDestroy() {
+        hideTrustedOverlay()
+        activeAgent?.stopFlag = true
+        if (instance === this) {
+            instance = null
         }
+        super.onDestroy()
     }
 
-    fun hideTrustedOverlay() {
-        mainHandler.post {
-            val gv = glowView ?: return@post
-            val manager = wm
-            try {
-                manager?.removeView(gv)
-            } catch (_: Exception) {
-            }
-            glowView = null
-        }
-    }
-
-    fun runGoalWithAgent(goal: String, brain: MaxBrain, maxSteps: Int = 15): AgentResult {
+    fun executeSingle(goal: String, brain: MaxBrain, maxSteps: Int = 10): AgentResult {
         val agent = MaxAgent(this) { prompt ->
             brain.askAgentJson(prompt)
         }
-        agent.setOverlayPassThrough = { on -> setOverlayPassThrough(on) }
+        agent.setOverlayPassThrough = { passThrough ->
+            setGlowTouchable(!passThrough)
+        }
         activeAgent = agent
         return try {
             agent.run(goal, maxSteps)
@@ -119,30 +57,94 @@ class MaxAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun readCurrentScreenText(): String {
-        var root: AccessibilityNodeInfo? = null
-        for (w in windows) {
-            if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION && w.root != null && w.root?.packageName?.toString() != packageName) {
-                root = w.root
-                if (w.isActive) break
-            }
-        }
-        val targetRoot = root ?: rootInActiveWindow ?: return ""
-        val lines = LinkedHashSet<String>()
-        collectTextNodes(targetRoot, lines)
-        return lines.take(35).joinToString(". ")
+    fun readVisibleScreenText(): String {
+        val root = getActiveAppRoot() ?: return ""
+        val sb = StringBuilder()
+        collectTextNodes(root, sb)
+        return sb.toString().trim()
     }
 
-    private fun collectTextNodes(node: AccessibilityNodeInfo?, out: MutableSet<String>) {
-        if (node == null || out.size >= 35) return
-        if (!node.isPassword) {
+    private fun getActiveAppRoot(): AccessibilityNodeInfo? {
+        var fallback: AccessibilityNodeInfo? = null
+        for (w in windows) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val r = w.root ?: continue
+            if (r.packageName?.toString() == packageName) continue
+            if (w.isActive) return r
+            if (fallback == null) fallback = r
+        }
+        return fallback ?: rootInActiveWindow
+    }
+
+    private fun collectTextNodes(node: AccessibilityNodeInfo, sb: StringBuilder) {
+        if (sb.length >= 1600) return
+        if (node.isVisibleToUser && !node.isPassword) {
             val t = node.text?.toString()?.trim().orEmpty()
             val d = node.contentDescription?.toString()?.trim().orEmpty()
-            if (t.length in 2..140) out.add(t)
-            else if (d.length in 2..140) out.add(d)
+            if (t.isNotEmpty()) {
+                sb.append(t).append(" | ")
+            } else if (d.isNotEmpty()) {
+                sb.append(d).append(" | ")
+            }
         }
         for (i in 0 until node.childCount) {
-            collectTextNodes(node.getChild(i), out)
+            val child = node.getChild(i)
+            if (child != null) collectTextNodes(child, sb)
+        }
+    }
+
+    fun showTrustedOverlay(thinking: Boolean = false) {
+        val wm = windowManager ?: return
+        val existing = trustedGlowView
+        if (existing != null) {
+            existing.isThinking = thinking
+            existing.invalidate()
+            return
+        }
+
+        val d = resources.displayMetrics.density
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            (122f * d).toInt(),
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+
+        val gv = EdgeGlowView(this)
+        gv.isThinking = thinking
+        try {
+            wm.addView(gv, lp)
+            trustedGlowView = gv
+        } catch (_: Exception) {
+        }
+    }
+
+    fun hideTrustedOverlay() {
+        val gv = trustedGlowView ?: return
+        try {
+            windowManager?.removeView(gv)
+        } catch (_: Exception) {
+        }
+        trustedGlowView = null
+    }
+
+    private fun setGlowTouchable(touchable: Boolean) {
+        val gv = trustedGlowView ?: return
+        val wm = windowManager ?: return
+        try {
+            val lp = gv.layoutParams as? WindowManager.LayoutParams ?: return
+            lp.flags = if (touchable) {
+                lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            } else {
+                lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+            wm.updateViewLayout(gv, lp)
+        } catch (_: Exception) {
         }
     }
 }
