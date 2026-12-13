@@ -368,14 +368,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FeaturesTab() {
         val commands = listOf(
-            "\"Hey Siri\" -> Chulbule andaaz mein Max jagana (bina floating button)",
+            "\"Hey Siri\" -> Chulbule andaaz mein Max jagana (fast response)",
             "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein bolkar sunana",
-            "\"Bluetooth on karo / Wi-Fi on karo\" -> Setting khol kar switch par khud finger tap karna",
-            "\"Home screen / Back / Scroll\" -> Instant 0.1s navigation aur swipe",
-            "\"Instagram aur WhatsApp split screen mein open karo\" -> 3-finger split screen gesture se 2 apps",
+            "\"Bluetooth on karo / Wi-Fi on karo\" -> Switch ke right-side (x=85%) par seedha finger tap",
+            "\"Koi bhi nayi app open karo\" -> Instant app cache se 0.05s mein open",
+            "\"Instagram aur WhatsApp split screen mein open karo\" -> 3-finger split screen gesture",
             "\"Ise mere WhatsApp par status laga do\" -> Screen dekh kar auto-scroll & status post",
-            "\"YouTube par Arijit Singh ke song play karo\" -> Ad skip karke asli video auto-play",
-            "\"Mummy ko call lagao\" -> Emoji wale contacts ko bhi direct call"
+            "\"YouTube par Arijit Singh ke song play karo\" -> Ad skip karke asli video auto-play"
         )
         Column(
             Modifier
@@ -469,7 +468,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service (Clean UI + Dynamic Island + Spoken Screen Read)
+//  Foreground Service (Compact Top Capsule Overlay + Ultra-Fast Action)
 // =====================================================================
 
 class MaxService : Service() {
@@ -551,7 +550,7 @@ class MaxService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val ch = NotificationChannel(CHANNEL_ID, "Max Service", NotificationManager.IMPORTANCE_LOW)
-            ch.setSound(null, null)
+             ch.setSound(null, null)
             nm.createNotificationChannel(ch)
             builder = Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -595,6 +594,9 @@ class MaxService : Service() {
         }
     }
 
+    /**
+     * Sirf upar 120dp height ka chhota Dynamic Island overlay lagata hai taaki neeche ki screen Accessibility touch ke liye free rahe
+     */
     private fun showEdgeGlow() {
         if (glowView != null) return
         val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as WindowManager)
@@ -607,9 +609,10 @@ class MaxService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val d = resources.displayMetrics.density
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            (122f * d).toInt(),
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -617,7 +620,7 @@ class MaxService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
-        lp.gravity = Gravity.TOP or Gravity.START
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
 
         val gv = EdgeGlowView(this)
         gv.isThinking = false
@@ -652,17 +655,15 @@ class MaxService : Service() {
 
         activeJob = scope.launch {
             try {
-                // 1. Dynamic Island Plasma Capsule ON (Listening mode)
                 showEdgeGlow()
                 glowView?.isThinking = false
                 updateNotif("Max sunne ke liye taiyar hai...")
 
-                // 2. Har baar naya chulbula greeting bole
                 brain.speakGreeting()
 
-                // 3. Silent audio recording (Hindi + English mix)
                 updateNotif("Max sun raha hai... boliye Boss")
-                val wavBytes = wakeEngine.recordCommandAudio(8000L)
+                // Fast 6.5s max window (bolna band hote hi 0.7s mein turant stop hota hai)
+                val wavBytes = wakeEngine.recordCommandAudio(6500L)
 
                 if (wavBytes == null) {
                     lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
@@ -670,7 +671,6 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                // 4. Thinking spinner mode + Groq Whisper & Llama se decision le
                 glowView?.isThinking = true
                 lastDebugStatus.value = "Groq soch raha hai..."
                 updateNotif("Max soch raha hai...")
@@ -682,8 +682,8 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                // 5. Autonomous Observe -> Think -> Act Execution
                 glowView?.isThinking = false
+                // Fast execution: pehle turant action chalao
                 val outcome = withContext(Dispatchers.Main) {
                     try {
                         executor.executeDecision(decision, brain)
@@ -693,7 +693,6 @@ class MaxService : Service() {
                 }
                 val finalReply = (outcome.spokenOverride ?: decision.reply).ifBlank { "ठीक है बॉस!" }
 
-                // 6. Memory mein save kare
                 try {
                     memory.saveTurn(decision.userSaid, outcome.actionLog, finalReply)
                 } catch (_: Exception) {
@@ -702,7 +701,6 @@ class MaxService : Service() {
                 lastDebugStatus.value = "Suna: ${decision.userSaid} | Action: ${outcome.actionLog}"
                 updateNotif("Max: $finalReply")
 
-                // 7. Cartesia ki awaaz mein jawab (ya padhi gayi screen) bole
                 brain.speakText(finalReply)
             } catch (e: Exception) {
                 val err = "Error: ${e.message ?: "unknown"}"
