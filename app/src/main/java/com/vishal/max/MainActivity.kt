@@ -11,7 +11,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
@@ -20,10 +19,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
-import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -68,7 +64,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
 
@@ -230,7 +225,7 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(14.dp))
             Label("MAX Voice Assistant", Color.White, 18, true)
             Label(
-                if (on) "Chalu hai - 'Hey Siri' bolo ya bubble dabao" else "Band hai - chalane ke liye power dabao",
+                if (on) "Chalu hai - bas 'Hey Siri' boliye Boss" else "Band hai - chalane ke liye power dabao",
                 Color(0xFF8FA8E8),
                 13,
                 false
@@ -247,7 +242,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.height(10.dp))
-            PermRow("Dusre apps ke upar dikhana (bubble)", overlay) {
+            PermRow("Dynamic Island Overlay permission", overlay) {
                 askOverlay()
             }
             Spacer(Modifier.height(10.dp))
@@ -257,7 +252,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             Spacer(Modifier.height(10.dp))
-            PermRow("Accessibility (Screen Read & Auto-Click)", accessibility) {
+            PermRow("Accessibility (Screen Vision & Control)", accessibility) {
                 askAccessibility()
             }
             Spacer(Modifier.height(10.dp))
@@ -359,7 +354,7 @@ class MainActivity : ComponentActivity() {
                 )
                 Spacer(Modifier.height(6.dp))
                 Label(
-                    "Accessibility Screen Control: ${if (accOk) "Active" else "Band hai (Home se on karein)"}",
+                    "Accessibility Vision Control: ${if (accOk) "Active" else "Band hai (Home se on karein)"}",
                     if (accOk) Color(0xFF2EE6A6) else Color(0xFFFFB74D),
                     14,
                     true
@@ -373,14 +368,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FeaturesTab() {
         val commands = listOf(
-            "\"Hey Siri\" -> Chulbule andaaz mein Max jagana",
-            "\"YouTube aur Instagram split screen mein open karo\" -> Ek saath 2 apps",
+            "\"Hey Siri\" -> Chulbule andaaz mein Max jagana (bina floating button)",
+            "\"Home screen / Back / Scroll / Wi-Fi / Bluetooth\" -> Instant 0.1s control",
+            "\"Instagram aur WhatsApp split screen mein open karo\" -> Ek saath 2 apps",
+            "\"Ise mere WhatsApp par status laga do\" -> Screen dekh kar auto-scroll & status post",
+            "\"Play Store open karke Instagram search karo\" -> Spatial Vision AI automation",
             "\"YouTube par Arijit Singh ke song play karo\" -> Search karke auto-play",
-            "\"Instagram par Vishal Kumawat search karke follow karo\" -> Auto search & follow",
-            "\"Ise mere WhatsApp par status laga do\" -> Gallery photo/video ko status lagana",
-            "\"Is app mein search karke download karo\" -> Kisi bhi nayi app ko screen dekh kar chalana",
-            "\"Mummy ko call lagao\" -> Emoji wale contacts ko bhi direct call",
-            "\"WhatsApp par Vishal Kumawat ko Hi bhejo\" -> Type karke auto-send"
+            "\"Mummy ko call lagao\" -> Emoji wale contacts ko bhi direct call"
         )
         Column(
             Modifier
@@ -474,7 +468,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // =====================================================================
-//  Foreground Service + Dynamic Island Plasma UI + Multi-Step Executor
+//  Foreground Service (Clean UI - No Floating Bubble + Dynamic Island)
 // =====================================================================
 
 class MaxService : Service() {
@@ -485,12 +479,12 @@ class MaxService : Service() {
         private const val CHANNEL_ID = "max_service"
         private const val NOTIF_ID = 101
         private const val ACTION_STOP = "com.vishal.max.STOP"
+        private const val ACTION_TRIGGER = "com.vishal.max.TRIGGER"
     }
 
     private val crashGuard = CoroutineExceptionHandler { _, throwable ->
         try {
             hideEdgeGlow()
-            bubble?.background = circle(0xFF1565C0.toInt())
             val msg = "Error: ${throwable.message ?: "unknown"}"
             lastDebugStatus.value = msg
             updateNotif(msg)
@@ -506,7 +500,6 @@ class MaxService : Service() {
     private lateinit var wakeEngine: WakeWordEngine
 
     private var windowManager: WindowManager? = null
-    private var bubble: TextView? = null
     private var glowView: EdgeGlowView? = null
     private var activeJob: Job? = null
 
@@ -527,19 +520,24 @@ class MaxService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent != null && ACTION_STOP == intent.action) {
-            stopSelf()
-            return START_NOT_STICKY
+        if (intent != null) {
+            if (ACTION_STOP == intent.action) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            if (ACTION_TRIGGER == intent.action) {
+                scope.launch { triggerAssistant() }
+                return START_NOT_STICKY
+            }
         }
         startAsForeground()
-        showBubble()
         wakeEngine.start()
         running.value = true
         return START_NOT_STICKY
     }
 
     private fun startAsForeground() {
-        val n = buildNotification("'Hey Siri' bolo ya bubble dabao")
+        val n = buildNotification("Chalu hai - 'Hey Siri' boliye Boss")
         if (Build.VERSION.SDK_INT >= 30) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
@@ -559,22 +557,32 @@ class MaxService : Service() {
             builder = Notification.Builder(this)
         }
 
-        val stopIntent = Intent(this, MaxService::class.java)
-        stopIntent.action = ACTION_STOP
-        val pi = PendingIntent.getService(
+        val triggerIntent = Intent(this, MaxService::class.java).apply { action = ACTION_TRIGGER }
+        val triggerPi = PendingIntent.getService(
+            this,
+            1,
+            triggerIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val stopIntent = Intent(this, MaxService::class.java).apply { action = ACTION_STOP }
+        val stopPi = PendingIntent.getService(
             this,
             0,
             stopIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val icon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel)
-        val action = Notification.Action.Builder(icon, "Band karo", pi).build()
+
+        val talkIcon = Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now)
+        val stopIcon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel)
 
         builder.setContentTitle("Max AI")
         builder.setContentText(text)
         builder.setSmallIcon(android.R.drawable.ic_btn_speak_now)
+        builder.setContentIntent(triggerPi)
         builder.setOngoing(true)
-        builder.addAction(action)
+        builder.addAction(Notification.Action.Builder(talkIcon, "Baat karo", triggerPi).build())
+        builder.addAction(Notification.Action.Builder(stopIcon, "Band karo", stopPi).build())
         return builder.build()
     }
 
@@ -584,14 +592,6 @@ class MaxService : Service() {
             nm.notify(NOTIF_ID, buildNotification(text))
         } catch (_: Exception) {
         }
-    }
-
-    private fun circle(color: Int): GradientDrawable {
-        val g = GradientDrawable()
-        g.shape = GradientDrawable.OVAL
-        g.setColor(color)
-        g.setStroke(4, 0xFF2EC4FF.toInt())
-        return g
     }
 
     private fun showEdgeGlow() {
@@ -637,91 +637,12 @@ class MaxService : Service() {
         glowView = null
     }
 
-    private fun showBubble() {
-        if (bubble != null) return
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        windowManager = wm
-
-        val density = resources.displayMetrics.density
-        val size = (64 * density).toInt()
-
-        @Suppress("DEPRECATION")
-        val type = if (Build.VERSION.SDK_INT >= 26) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
-
-        val lp = WindowManager.LayoutParams(
-            size,
-            size,
-            type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        )
-        lp.gravity = Gravity.TOP or Gravity.START
-        lp.x = (16 * density).toInt()
-        lp.y = (180 * density).toInt()
-
-        val tv = TextView(this)
-        tv.text = "M"
-        tv.gravity = Gravity.CENTER
-        tv.textSize = 24f
-        tv.setTextColor(0xFFFFFFFF.toInt())
-        tv.isSoundEffectsEnabled = false
-        tv.elevation = 14f * density
-        tv.background = circle(0xFF1565C0.toInt())
-
-        tv.setOnTouchListener(object : View.OnTouchListener {
-            private var startX = 0
-            private var startY = 0
-            private var downX = 0f
-            private var downY = 0f
-            private var moved = false
-
-            override fun onTouch(v: View, event: MotionEvent): Boolean {
-                if (event.action == MotionEvent.ACTION_DOWN) {
-                    startX = lp.x
-                    startY = lp.y
-                    downX = event.rawX
-                    downY = event.rawY
-                    moved = false
-                    return true
-                }
-                if (event.action == MotionEvent.ACTION_MOVE) {
-                    val dx = (event.rawX - downX).toInt()
-                    val dy = (event.rawY - downY).toInt()
-                    if (abs(dx) > 30 || abs(dy) > 30) {
-                        moved = true
-                    }
-                    if (moved) {
-                        lp.x = startX + dx
-                        lp.y = startY + dy
-                        wm.updateViewLayout(v, lp)
-                    }
-                    return true
-                }
-                if (event.action == MotionEvent.ACTION_UP) {
-                    if (!moved) {
-                        triggerAssistant()
-                    }
-                    return true
-                }
-                return false
-            }
-        })
-
-        wm.addView(tv, lp)
-        bubble = tv
-    }
-
     private fun triggerAssistant() {
         if (activeJob?.isActive == true) {
             activeJob?.cancel()
             brain.stopSpeaking()
             hideEdgeGlow()
-            bubble?.background = circle(0xFF1565C0.toInt())
-            updateNotif("'Hey Siri' bolo ya bubble dabao")
+            updateNotif("Chalu hai - 'Hey Siri' boliye Boss")
             wakeEngine.resumeWakeWord()
             return
         }
@@ -730,16 +651,12 @@ class MaxService : Service() {
 
         activeJob = scope.launch {
             try {
-                // 1. Dynamic Island Plasma Capsule ON (Listening mode) + Bubble Green
                 showEdgeGlow()
                 glowView?.isThinking = false
-                bubble?.background = circle(0xFF2E7D32.toInt())
                 updateNotif("Max sunne ke liye taiyar hai...")
 
-                // 2. Har baar naya chulbula greeting bole
                 brain.speakGreeting()
 
-                // 3. Silent audio recording (Hindi + English mix)
                 updateNotif("Max sun raha hai... boliye Boss")
                 val wavBytes = wakeEngine.recordCommandAudio(8000L)
 
@@ -749,9 +666,7 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                // 4. Thinking spinner mode + Groq Whisper & Llama se multi-step decision le
                 glowView?.isThinking = true
-                bubble?.background = circle(0xFF6A1B9A.toInt())
                 lastDebugStatus.value = "Groq soch raha hai..."
                 updateNotif("Max soch raha hai...")
 
@@ -762,7 +677,6 @@ class MaxService : Service() {
                     return@launch
                 }
 
-                // 5. Multi-Step / Split-Screen / Universal Screen Agent Execution
                 glowView?.isThinking = false
                 val actionResult = withContext(Dispatchers.Main) {
                     try {
@@ -772,7 +686,6 @@ class MaxService : Service() {
                     }
                 }
 
-                // 6. Memory mein save kare
                 try {
                     memory.saveTurn(decision.userSaid, actionResult, decision.reply)
                 } catch (_: Exception) {
@@ -781,7 +694,6 @@ class MaxService : Service() {
                 lastDebugStatus.value = "Suna: ${decision.userSaid} | Action: $actionResult"
                 updateNotif("Max: ${decision.reply}")
 
-                // 7. Cartesia ki nayi chulbuli awaaz mein jawab bole
                 brain.speakText(decision.reply)
             } catch (e: Exception) {
                 val err = "Error: ${e.message ?: "unknown"}"
@@ -790,8 +702,7 @@ class MaxService : Service() {
             } finally {
                 withContext(Dispatchers.Main) {
                     hideEdgeGlow()
-                    bubble?.background = circle(0xFF1565C0.toInt())
-                    updateNotif("'Hey Siri' bolo ya bubble dabao")
+                    updateNotif("Chalu hai - 'Hey Siri' boliye Boss")
                     wakeEngine.resumeWakeWord()
                 }
             }
@@ -803,15 +714,6 @@ class MaxService : Service() {
         wakeEngine.stop()
         brain.stopSpeaking()
         hideEdgeGlow()
-        val tv = bubble
-        val wm = windowManager
-        if (tv != null && wm != null) {
-            try {
-                wm.removeView(tv)
-            } catch (_: Exception) {
-            }
-        }
-        bubble = null
         running.value = false
         scope.cancel()
         super.onDestroy()
