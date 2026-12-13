@@ -68,9 +68,6 @@ class MaxAccessibilityService : AccessibilityService() {
 
     fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
 
-    /**
-     * Realme UI / ColorOS par 3-finger swipe up gesture se seedha Split Screen kholta hai
-     */
     fun performThreeFingerSplitGesture(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val dm = resources.displayMetrics
@@ -84,9 +81,9 @@ class MaxAccessibilityService : AccessibilityService() {
         val p2 = Path().apply { moveTo(w * 0.50f, startY); lineTo(w * 0.50f, endY) }
         val p3 = Path().apply { moveTo(w * 0.75f, startY); lineTo(w * 0.75f, endY) }
 
-        val s1 = GestureDescription.StrokeDescription(p1, 0L, 350L)
-        val s2 = GestureDescription.StrokeDescription(p2, 0L, 350L)
-        val s3 = GestureDescription.StrokeDescription(p3, 0L, 350L)
+        val s1 = GestureDescription.StrokeDescription(p1, 0L, 320L)
+        val s2 = GestureDescription.StrokeDescription(p2, 0L, 320L)
+        val s3 = GestureDescription.StrokeDescription(p3, 0L, 320L)
 
         val gesture = GestureDescription.Builder()
             .addStroke(s1)
@@ -127,7 +124,7 @@ class MaxAccessibilityService : AccessibilityService() {
             }
         }
 
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 280L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, null, null)
     }
@@ -136,7 +133,7 @@ class MaxAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         if (x <= 1f || y <= 1f) return false
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 95L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 80L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         return dispatchGesture(gesture, null, null)
     }
@@ -146,17 +143,17 @@ class MaxAccessibilityService : AccessibilityService() {
         if (task.isEmpty()) return
 
         val now = System.currentTimeMillis()
-        if (now - pendingTaskTimeMs > 18000L) {
+        if (now - pendingTaskTimeMs > 16000L) {
             pendingTaskType = ""
             return
         }
-        if (now - lastStepMs < 1100L) return
+        if (now - lastStepMs < 900L) return
 
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
 
         if (task == "youtube_play" && pkg.contains("youtube", ignoreCase = true)) {
-            if (now - pendingTaskTimeMs < 1600L) return
+            if (now - pendingTaskTimeMs < 1300L) return
             lastStepMs = now
             if (clickFirstRealYouTubeVideo(root)) {
                 pendingTaskType = ""
@@ -164,7 +161,7 @@ class MaxAccessibilityService : AccessibilityService() {
                 performSwipeDirection("down")
             }
         } else if (task == "whatsapp_send" && pkg.contains("whatsapp", ignoreCase = true)) {
-            if (now - pendingTaskTimeMs < 1100L) return
+            if (now - pendingTaskTimeMs < 900L) return
             lastStepMs = now
             if (performWhatsAppSend(root, pendingText)) {
                 pendingTaskType = ""
@@ -213,7 +210,7 @@ class MaxAccessibilityService : AccessibilityService() {
         return false
     }
 
-    // ==================== Autonomous Screen Observer (Node + Parent Context + Switch State) ====================
+    // ==================== Universal Screen Vision Map ====================
     fun captureSpatialScreenMap(): String {
         val root = rootInActiveWindow ?: return ""
         val dm = resources.displayMetrics
@@ -232,6 +229,7 @@ class MaxAccessibilityService : AccessibilityService() {
             val cls = n.className?.toString()?.substringAfterLast('.') ?: "View"
             val t = n.text?.toString()?.trim().orEmpty()
             val d = n.contentDescription?.toString()?.trim().orEmpty()
+            val viewId = n.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
             val childLabels = extractDirectChildText(n)
 
             val label = when {
@@ -239,6 +237,7 @@ class MaxAccessibilityService : AccessibilityService() {
                 t.isNotEmpty() -> t
                 d.isNotEmpty() -> d
                 childLabels.isNotEmpty() -> childLabels
+                viewId.isNotEmpty() -> "icon:$viewId"
                 else -> ""
             }
 
@@ -246,6 +245,7 @@ class MaxAccessibilityService : AccessibilityService() {
                 .append(cls)
                 .append(" | label=\"").append(label.take(75)).append("\"")
                 .append(" | center=(").append(rect.centerX()).append(",").append(rect.centerY()).append(")")
+                .append(" | bounds=[").append(rect.left).append(",").append(rect.top).append(",").append(rect.right).append(",").append(rect.bottom).append("]")
                 .append(" | click=").append(n.isClickable)
                 .append(" | edit=").append(n.isEditable)
             if (n.isCheckable || cls.contains("Switch", true) || cls.contains("CompoundButton", true)) {
@@ -268,9 +268,6 @@ class MaxAccessibilityService : AccessibilityService() {
         return parts.joinToString(" ").trim()
     }
 
-    /**
-     * Har action mein pehle asli finger tap (tapAtCoordinates) aur node click dono try karta hai
-     */
     fun executeVisionStep(op: String, nodeId: Int, text: String, x: Float, y: Float, swipeDir: String): Boolean {
         return when (op.lowercase()) {
             "click", "tap_xy" -> {
@@ -283,15 +280,12 @@ class MaxAccessibilityService : AccessibilityService() {
                     val node = list[nodeId]
                     val r = Rect()
                     node.getBoundsInScreen(r)
-                    if (r.centerX() > 0 && r.centerY() > 0) {
-                        targetX = r.centerX().toFloat()
-                        targetY = r.centerY().toFloat()
-                    }
+                    if (targetX <= 1f && r.centerX() > 0) targetX = r.centerX().toFloat()
+                    if (targetY <= 1f && r.centerY() > 0) targetY = r.centerY().toFloat()
                     clicked = clickNodeOrParent(node)
                 }
 
-                // Realme UI switches aur custom icons par finger tap (dispatchGesture) sabse pakka kaam karta hai
-                if (targetX > 0f && targetY > 0f) {
+                if (targetX > 1f && targetY > 1f) {
                     val tapped = tapAtCoordinates(targetX, targetY)
                     return clicked || tapped
                 }
@@ -327,7 +321,7 @@ class MaxAccessibilityService : AccessibilityService() {
     }
 
     private fun collectMeaningfulNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || out.size >= 70) return
+        if (node == null || out.size >= 75) return
         val cls = node.className?.toString().orEmpty()
         val t = node.text?.toString()?.trim().orEmpty()
         val d = node.contentDescription?.toString()?.trim().orEmpty()
@@ -395,7 +389,7 @@ class MaxAccessibilityService : AccessibilityService() {
             handler.postDelayed({
                 val freshRoot = rootInActiveWindow ?: return@postDelayed
                 findSendButton(freshRoot)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }, 600L)
+            }, 500L)
             return true
         }
         return false
