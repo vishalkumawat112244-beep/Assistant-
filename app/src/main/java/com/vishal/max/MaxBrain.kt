@@ -523,3 +523,5 @@ class MaxBrain(private val context: Context) {
         }
         stopSpeaking()
     }
+}
+
