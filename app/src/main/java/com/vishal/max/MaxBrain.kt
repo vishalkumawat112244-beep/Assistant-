@@ -69,10 +69,11 @@ class MaxBrain(private val context: Context) {
    - "Mammy" -> "Mummy"
 4. सामान्य बातचीत या सवाल हो -> mode="chat", steps=[].
 5. फोन में कोई काम हो -> mode="action" और हमेशा पूरे steps बनाओ:
-   - किसी भी ऐप के अंदर काम हो (Play Store download, Pinterest search, Instagram follow, ChatGPT message, Maps navigation, Shopsy search), तो 2 steps बनाओ:
-     Step 1: {"action":"open_app","target":"App Name","extra":""}
-     Step 2: {"action":"screen_agent","target":"Clear English goal on screen","extra":""}
-   - WhatsApp message हो -> [{"action":"whatsapp","target":"Contact Name","extra":"message"}]
+   - किसी भी ऐप के अंदर काम हो, तो 2 steps बनाओ जहाँ Step 2 के "target" में यूज़र का असली काम अंग्रेज़ी में लिखो:
+     उदाहरण 1 (Play Store download): [{"action":"open_app","target":"Play Store","extra":""},{"action":"screen_agent","target":"Search for 'Instagram Lite' and tap Install","extra":""}]
+     उदाहरण 2 (Pinterest search): [{"action":"open_app","target":"Pinterest","extra":""},{"action":"screen_agent","target":"Tap Search, type 'black screen wallpaper', and submit search","extra":""}]
+     उदाहरण 3 (Instagram follow): [{"action":"open_app","target":"Instagram","extra":""},{"action":"screen_agent","target":"Search 'Vishal Kumawat', open profile, and tap Follow","extra":""}]
+   - WhatsApp message हो -> [{"action":"whatsapp","target":"Contact Name","extra":"clean message text only"}]
    - Call हो -> [{"action":"call","target":"Contact Name","extra":""}]
    - Setting toggle हो -> [{"action":"quick_setting","target":"Hotspot"|"Bluetooth"|"Wi-Fi"|"Dark mode"|"Mobile data"|"Location","extra":"on"|"off"}]
    - Brightness हो -> [{"action":"brightness","target":"max"|"up"|"down","extra":""}]
@@ -334,7 +335,7 @@ class MaxBrain(private val context: Context) {
         val models = fetchLiveGroqModels(apiKey)
 
         var lastErrCode = 0
-        for (modelName in models.take(4)) {
+        for (modelName in models.take(5)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -352,7 +353,6 @@ class MaxBrain(private val context: Context) {
                 })
             }
 
-            // No strict response_format so HTTP 400 never happens
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
@@ -370,7 +370,9 @@ class MaxBrain(private val context: Context) {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         lastErrCode = resp.code
-                        if (resp.code == 429) Thread.sleep(600L)
+                        if (resp.code == 429 || resp.code == 503 || resp.code == 502) {
+                            Thread.sleep(750L)
+                        }
                     } else {
                         val raw = resp.body?.string().orEmpty()
                         val content = JSONObject(raw).optJSONArray("choices")
@@ -397,8 +399,12 @@ class MaxBrain(private val context: Context) {
                                 for (i in 0 until stepsArr.length()) {
                                     val s = stepsArr.optJSONObject(i) ?: continue
                                     val act = s.optString("action", "").trim()
-                                    val tgt = s.optString("target", "").trim()
+                                    var tgt = s.optString("target", "").trim()
                                     val ext = s.optString("extra", "").trim()
+                                    // Safety guard: replace generic placeholder text with actual user command
+                                    if (act == "screen_agent" && (tgt.isBlank() || tgt.contains("Clear English goal", ignoreCase = true))) {
+                                        tgt = "Complete user request: $transcript"
+                                    }
                                     if (act.isNotEmpty()) {
                                         parsedSteps.add(BrainStep(act, tgt, ext))
                                     }
@@ -423,8 +429,8 @@ class MaxBrain(private val context: Context) {
             }
         }
 
-        val errReply = if (lastErrCode == 429) {
-            "अभी थोड़ा ज़्यादा लोड है, दो सेकंड रुक कर फिर बोलिए ना।"
+        val errReply = if (lastErrCode == 429 || lastErrCode == 503) {
+            "अभी सर्वर पर थोड़ा ज़्यादा लोड है, दो सेकंड रुक कर फिर बोलिए ना।"
         } else {
             "ओह! लगता है मुझसे कुछ गलती हो गई। एक बार फिर कोशिश करती हूँ, आप दोबारा बताइए ना!"
         }
@@ -500,7 +506,7 @@ class MaxBrain(private val context: Context) {
             .build()
 
         var lastCode = 0
-        for (modelName in models.take(4)) {
+        for (modelName in models.take(5)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -512,7 +518,6 @@ class MaxBrain(private val context: Context) {
                 })
             }
 
-            // No strict response_format so HTTP 400 never happens
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
@@ -530,7 +535,9 @@ class MaxBrain(private val context: Context) {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         lastCode = resp.code
-                        if (resp.code == 429) Thread.sleep(600L)
+                        if (resp.code == 429 || resp.code == 503 || resp.code == 502) {
+                            Thread.sleep(800L)
+                        }
                     } else {
                         val raw = resp.body?.string().orEmpty()
                         val content = JSONObject(raw).optJSONArray("choices")
@@ -646,4 +653,4 @@ class MaxBrain(private val context: Context) {
             "ERR_NET_${e.javaClass.simpleName}"
         }
     }
-}  
+}
