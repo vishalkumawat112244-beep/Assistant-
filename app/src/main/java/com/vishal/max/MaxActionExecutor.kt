@@ -39,7 +39,7 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < steps.size - 1) {
-                delay(750L)
+                delay(1100L)
             }
         }
 
@@ -57,109 +57,11 @@ class MaxActionExecutor(private val context: Context) {
                     ExecutionOutcome("${step.target} khola")
                 } else if (acc != null) {
                     val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle("Open app '${step.target}'", brain, 4)
+                        acc.executeSingle("Open app '${step.target}'", brain, 6)
                     }
                     ExecutionOutcome("${step.target} -> ${res.message}")
                 } else {
                     ExecutionOutcome("${step.target} nahi mila")
-                }
-            }
-
-            // Pinterest, Shopsy, Instagram aadi kisi bhi app ke andar search icon dabakar text likhta aur search karta hai
-            "app_search" -> {
-                val appName = step.target.trim()
-                val query = step.extra.trim()
-                openInstalledApp(appName)
-                if (acc != null && query.isNotEmpty()) {
-                    delay(1300L)
-                    val ok = withContext(Dispatchers.Main) {
-                        acc.searchInsideActiveApp(query)
-                    }
-                    if (!ok) {
-                        val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle(
-                                "Tap search bar, type '$query', and press search button",
-                                brain,
-                                5
-                            )
-                        }
-                        ExecutionOutcome("app_search($appName: $query) -> ${res.message}")
-                    } else {
-                        ExecutionOutcome("app_search($appName: $query)")
-                    }
-                } else {
-                    ExecutionOutcome("app_opened($appName)")
-                }
-            }
-
-            "instagram_reels" -> {
-                openInstalledApp("Instagram")
-                if (acc != null) {
-                    delay(1200L)
-                    withContext(Dispatchers.Main) {
-                        acc.clickInstagramReelsTab()
-                    }
-                }
-                ExecutionOutcome("instagram_reels_opened")
-            }
-
-            "playstore_install" -> {
-                val appQuery = step.target.trim()
-                val marketIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("market://search?q=${Uri.encode(appQuery)}&c=apps")
-                ).apply {
-                    setPackage("com.android.vending")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                try {
-                    context.startActivity(marketIntent)
-                } catch (_: Exception) {
-                    val webIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://play.google.com/store/search?q=${Uri.encode(appQuery)}&c=apps")
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(webIntent)
-                }
-                if (acc != null) {
-                    delay(1200L)
-                    val clickedDirect = withContext(Dispatchers.Main) {
-                        acc.clickPlayStoreInstallButton()
-                    }
-                    if (!clickedDirect) {
-                        val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle(
-                                "Click on '$appQuery' app card and click Install",
-                                brain,
-                                4
-                            )
-                        }
-                        ExecutionOutcome("playstore_install($appQuery): ${res.message}")
-                    } else {
-                        ExecutionOutcome("playstore_install_clicked($appQuery)")
-                    }
-                } else {
-                    ExecutionOutcome("playstore_opened($appQuery)")
-                }
-            }
-
-            "split_screen" -> {
-                val parts = step.target.split("|").map { it.trim() }.filter { it.isNotEmpty() }
-                if (parts.size >= 2 && acc != null) {
-                    openInstalledApp(parts[0])
-                    delay(600L)
-                    val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle(
-                            "Enable split screen and open '${parts[1]}' alongside '${parts[0]}'",
-                            brain,
-                            5
-                        )
-                    }
-                    ExecutionOutcome("split_screen: ${res.message}")
-                } else {
-                    ExecutionOutcome("split_screen_failed")
                 }
             }
 
@@ -168,41 +70,46 @@ class MaxActionExecutor(private val context: Context) {
                     return ExecutionOutcome("Accessibility band hai")
                 }
                 val res = withContext(Dispatchers.IO) {
-                    acc.executeSingle(step.target, brain, 6)
+                    acc.executeSingle(step.target, brain, 14)
                 }
                 ExecutionOutcome(res.message)
             }
 
-            "youtube_play" -> {
-                val query = step.target
-                    .replace("around", "", ignoreCase = true)
-                    .replace("search", "", ignoreCase = true)
-                    .trim()
-                val ytIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
-                ).apply {
-                    setPackage("com.google.android.youtube")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Hotspot, Bluetooth, Wi-Fi, Dark mode, Mobile data, Location sabhi ko Quick Settings / Settings se seedha handle karta hai
+            "quick_setting" -> {
+                val settingName = step.target.trim()
+                val wantOn = step.extra.lowercase().trim() != "off"
+                if (acc == null) {
+                    return ExecutionOutcome("Accessibility band hai")
                 }
-                try {
-                    context.startActivity(ytIntent)
-                } catch (_: Exception) {
-                    val webIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                when (settingName.lowercase()) {
+                    "bluetooth" -> {
+                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                        delay(900L)
+                        withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
+                        ExecutionOutcome("Bluetooth ${if (wantOn) "ON" else "OFF"}")
                     }
-                    context.startActivity(webIntent)
-                }
-                if (acc != null) {
-                    delay(1200L)
-                    withContext(Dispatchers.Main) {
-                        acc.clickFirstYouTubeVideo()
+                    "wi-fi", "wifi" -> {
+                        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                        delay(900L)
+                        withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
+                        ExecutionOutcome("Wi-Fi ${if (wantOn) "ON" else "OFF"}")
+                    }
+                    else -> {
+                        val res = withContext(Dispatchers.IO) {
+                            acc.executeSingle(
+                                "Open Quick Settings (or Settings) and turn '$settingName' ${if (wantOn) "ON" else "OFF"}",
+                                brain,
+                                8
+                            )
+                        }
+                        ExecutionOutcome("$settingName -> ${res.message}")
                     }
                 }
-                ExecutionOutcome("youtube_play: $query")
             }
 
             "call" -> {
@@ -221,6 +128,11 @@ class MaxActionExecutor(private val context: Context) {
                         context.startActivity(dialIntent)
                         ExecutionOutcome("dialing $number")
                     }
+                } else if (acc != null) {
+                    val res = withContext(Dispatchers.IO) {
+                        acc.executeSingle("Open Phone/Contacts app, search '${step.target}', and place a call", brain, 10)
+                    }
+                    ExecutionOutcome("call_agent: ${res.message}")
                 } else {
                     ExecutionOutcome("contact_not_found: ${step.target}")
                 }
@@ -238,18 +150,20 @@ class MaxActionExecutor(private val context: Context) {
                     }
                     context.startActivity(waIntent)
                     if (acc != null && msg.isNotBlank()) {
-                        delay(700L)
+                        delay(900L)
                         withContext(Dispatchers.IO) {
-                            acc.executeSingle("Click Send button in WhatsApp chat", brain, 3)
+                            acc.executeSingle("Click Send button in WhatsApp chat", brain, 5)
                         }
                     }
                     ExecutionOutcome("whatsapp_sent: ${step.target}")
                 } else if (acc != null) {
+                    openInstalledApp("WhatsApp")
+                    delay(1100L)
                     val res = withContext(Dispatchers.IO) {
                         acc.executeSingle(
-                            "Open WhatsApp, search '${step.target}', type '${step.extra}' and click Send",
+                            "In WhatsApp, tap Search, type '${step.target}', open their chat, type '${step.extra}', and tap Send",
                             brain,
-                            6
+                            12
                         )
                     }
                     ExecutionOutcome("whatsapp_agent: ${res.message}")
@@ -260,7 +174,7 @@ class MaxActionExecutor(private val context: Context) {
 
             "read_screen" -> {
                 if (acc == null) {
-                    ExecutionOutcome("Accessibility band hai", "बॉस, पहले होम स्क्रीन से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
+                    ExecutionOutcome("Accessibility band hai", "पहले होम स्क्रीन से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
                 } else {
                     val rawText = acc.readVisibleScreenText()
                     if (rawText.isBlank()) {
@@ -277,115 +191,15 @@ class MaxActionExecutor(private val context: Context) {
             "brightness" -> {
                 if (acc != null) {
                     val goal = when (step.target) {
-                        "max" -> "Open Quick Settings or Display Settings and set Brightness to maximum"
+                        "max" -> "Open Quick Settings or Display Settings, turn off Auto brightness if on, and set Brightness to maximum"
                         "down" -> "Open Quick Settings or Display Settings and decrease Brightness"
                         else -> "Open Quick Settings or Display Settings and increase Brightness"
                     }
                     withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 4)
+                        acc.executeSingle(goal, brain, 8)
                     }
                 }
                 ExecutionOutcome("brightness_${step.target}")
-            }
-
-            "dark_mode" -> {
-                if (acc != null) {
-                    val goal = if (step.target == "on") {
-                        "Open Quick Settings or Display Settings and turn Dark Mode ON"
-                    } else {
-                        "Open Quick Settings or Display Settings and turn Dark Mode OFF"
-                    }
-                    withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 4)
-                    }
-                }
-                ExecutionOutcome("dark_mode_${step.target}")
-            }
-
-            "answer_call" -> {
-                try {
-                    val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-                    if (Build.VERSION.SDK_INT >= 26) {
-                        @Suppress("MissingPermission")
-                        tm.acceptRingingCall()
-                    }
-                    ExecutionOutcome("call_answered")
-                } catch (_: Exception) {
-                    if (acc != null) {
-                        withContext(Dispatchers.IO) {
-                            acc.executeSingle("Click Answer or Accept button on incoming call screen", brain, 3)
-                        }
-                    }
-                    ExecutionOutcome("call_answer_ui")
-                }
-            }
-
-            "reject_call" -> {
-                try {
-                    val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-                    if (Build.VERSION.SDK_INT >= 28) {
-                        @Suppress("MissingPermission")
-                        tm.endCall()
-                    }
-                    ExecutionOutcome("call_rejected")
-                } catch (_: Exception) {
-                    if (acc != null) {
-                        withContext(Dispatchers.IO) {
-                            acc.executeSingle("Click Decline or Reject button on call screen", brain, 3)
-                        }
-                    }
-                    ExecutionOutcome("call_reject_ui")
-                }
-            }
-
-            "wifi" -> {
-                val wantOn = step.target == "on"
-                val panelIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(panelIntent)
-                if (acc != null) {
-                    delay(900L)
-                    withContext(Dispatchers.Main) {
-                        acc.toggleFirstSwitchOnScreen(wantOn)
-                    }
-                }
-                ExecutionOutcome("wifi_${step.target}")
-            }
-
-            "bluetooth" -> {
-                val wantOn = step.target == "on"
-                val btIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(btIntent)
-                if (acc != null) {
-                    delay(900L)
-                    withContext(Dispatchers.Main) {
-                        acc.toggleFirstSwitchOnScreen(wantOn)
-                    }
-                }
-                ExecutionOutcome("bluetooth_${step.target}")
-            }
-
-            "mobile_data" -> {
-                if (acc != null) {
-                    val wantOn = step.target == "on"
-                    withContext(Dispatchers.IO) {
-                        acc.executeSingle(
-                            if (wantOn) "Open Quick Settings and turn Mobile Data ON"
-                            else "Open Quick Settings and turn Mobile Data OFF",
-                            brain,
-                            4
-                        )
-                    }
-                } else {
-                    val dataIntent = Intent(Settings.ACTION_DATA_ROAMING_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(dataIntent)
-                }
-                ExecutionOutcome("mobile_data_${step.target}")
             }
 
             "torch" -> {
@@ -420,21 +234,6 @@ class MaxActionExecutor(private val context: Context) {
                 ExecutionOutcome("nav_back")
             }
 
-            "nav_recents" -> {
-                acc?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-                ExecutionOutcome("nav_recents")
-            }
-
-            "scroll" -> {
-                if (acc != null) {
-                    val goal = if (step.target == "up") "Scroll up once and stop" else "Scroll down once and stop"
-                    withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 2)
-                    }
-                }
-                ExecutionOutcome("scroll_${step.target}")
-            }
-
             "google_search" -> {
                 val searchIntent = Intent(
                     Intent.ACTION_VIEW,
@@ -451,7 +250,7 @@ class MaxActionExecutor(private val context: Context) {
     }
 
     private fun openInstalledApp(appName: String): Boolean {
-        val query = appName.lowercase().replace(" ", "").trim()
+        val query = appName.lowercase().replace("google ", "").replace(" ", "").trim()
         if (query.isEmpty()) return false
 
         val pm = context.packageManager
@@ -462,7 +261,7 @@ class MaxActionExecutor(private val context: Context) {
         var bestScore = 0
 
         for (ri in apps) {
-            val label = ri.loadLabel(pm).toString().lowercase().replace(" ", "").trim()
+            val label = ri.loadLabel(pm).toString().lowercase().replace("google ", "").replace(" ", "").trim()
             val pkg = ri.activityInfo.packageName
             if (label == query || label.contains(query) || query.contains(label)) {
                 bestPkg = pkg
