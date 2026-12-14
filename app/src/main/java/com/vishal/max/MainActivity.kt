@@ -63,7 +63,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -370,13 +369,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun FeaturesTab() {
         val commands = listOf(
-            "\"Hey Siri\" -> Turant beep ke saath fast voice command",
-            "\"Tumne khana kha liya? / Kya kar rahi ho?\" -> Pyari ladki ki awaaz mein continuous baat-cheet",
-            "\"Time kya ho raha hai / Battery kitni hai / Storage kitna hai\" -> Instant report",
+            "\"Hey Siri\" -> Turant beep ke saath 1-shot voice command",
+            "\"Pinterest par black wallpaper search karo\" -> App khol kar search box mein likhna aur search dabana",
+            "\"YouTube par Masoom Sharma ke song play karo\" -> Seedha search karke pehla video auto-play",
             "\"Instagram par reel chalao\" -> Seedha Instagram khol kar Reels chalana",
-            "\"YouTube par comedy video chalao\" -> Seedha search karke pehla video auto-play",
-            "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein sunana",
-            "\"Bluetooth / Wi-Fi / Brightness / Dark Mode\" -> Smart system controls"
+            "\"Bluetooth / Wi-Fi on/off karo\" -> Settings khol kar switch auto-toggle",
+            "\"Time / Battery / Storage\" -> Instant report",
+            "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein sunana"
         )
         Column(
             Modifier
@@ -508,7 +507,7 @@ class MaxService : Service() {
         executor = MaxActionExecutor(this)
         wakeEngine = WakeWordEngine(this) {
             scope.launch {
-                triggerAssistant(fromFollowUp = false)
+                triggerAssistant()
             }
         }
     }
@@ -524,7 +523,7 @@ class MaxService : Service() {
                 return START_NOT_STICKY
             }
             if (ACTION_TRIGGER == intent.action) {
-                scope.launch { triggerAssistant(fromFollowUp = false) }
+                scope.launch { triggerAssistant() }
                 return START_NOT_STICKY
             }
         }
@@ -653,8 +652,9 @@ class MaxService : Service() {
         glowView = null
     }
 
-    private fun triggerAssistant(fromFollowUp: Boolean = false) {
-        if (!fromFollowUp && activeJob?.isActive == true) {
+    // Pehle jaisa 1-shot flow: Hey Siri -> 1 baar sunegi -> kaam/jawab degi -> off hokar wapas Hey Siri mode mein jayegi
+    private fun triggerAssistant() {
+        if (activeJob?.isActive == true) {
             MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
             activeJob?.cancel()
             brain.stopSpeaking()
@@ -665,26 +665,20 @@ class MaxService : Service() {
         }
 
         wakeEngine.muteWhileSpeaking()
-        activeJob?.cancel()
 
         activeJob = scope.launch {
-            var shouldKeepTalking = false
             try {
                 showEdgeGlow(false)
-                updateNotif(if (fromFollowUp) "Max agli baat sun rahi hai..." else "Max sun rahi hai... boliye Boss")
-                if (!fromFollowUp) {
-                    withContext(Dispatchers.IO) {
-                        brain.playInstantWakeBeep()
-                    }
+                updateNotif("Max sun rahi hai... boliye Boss")
+                withContext(Dispatchers.IO) {
+                    brain.playInstantWakeBeep()
                 }
 
-                val wavBytes = wakeEngine.recordCommandAudio(if (fromFollowUp) 4800L else 6500L)
+                val wavBytes = wakeEngine.recordCommandAudio(5500L)
 
                 if (wavBytes == null) {
-                    if (!fromFollowUp) {
-                        lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
-                        updateNotif("Kuchh sunai nahi diya Boss")
-                    }
+                    lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
+                    updateNotif("Kuchh sunai nahi diya Boss")
                     return@launch
                 }
 
@@ -707,7 +701,7 @@ class MaxService : Service() {
                         ExecutionOutcome("Error: ${e.message ?: "failed"}")
                     }
                 }
-                val finalReply = (outcome.spokenOverride ?: decision.reply).ifBlank { "हो गया बॉस!" }
+                val finalReply = (outcome.spokenOverride ?: decision.reply).ifBlank { "ठीक है जी।" }
 
                 try {
                     memory.saveTurn(decision.userSaid, outcome.actionLog, finalReply)
@@ -718,7 +712,6 @@ class MaxService : Service() {
                 updateNotif("Max: $finalReply")
 
                 brain.speakText(finalReply)
-                shouldKeepTalking = decision.keepListening
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -726,15 +719,10 @@ class MaxService : Service() {
                 lastDebugStatus.value = err
                 updateNotif(err)
             } finally {
-                if (shouldKeepTalking) {
-                    delay(200L)
-                    triggerAssistant(fromFollowUp = true)
-                } else {
-                    withContext(Dispatchers.Main) {
-                        hideEdgeGlow()
-                        updateNotif("Chalu hai - 'Hey Siri' boliye Boss")
-                        wakeEngine.resumeWakeWord()
-                    }
+                withContext(Dispatchers.Main) {
+                    hideEdgeGlow()
+                    updateNotif("Chalu hai - 'Hey Siri' boliye Boss")
+                    wakeEngine.resumeWakeWord()
                 }
             }
         }
