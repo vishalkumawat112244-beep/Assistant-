@@ -38,7 +38,6 @@ class MaxActionExecutor(private val context: Context) {
             if (!out.spokenOverride.isNullOrBlank()) {
                 spokenOverride = out.spokenOverride
             }
-            // Agar agla step hai toh naye app ko khulne ke liye sirf 650ms dein
             if (idx < steps.size - 1) {
                 delay(650L)
             }
@@ -66,7 +65,6 @@ class MaxActionExecutor(private val context: Context) {
                 }
             }
 
-            // Seedha Play Store search page khol kar Install dabata hai (bina search box type kiye!)
             "playstore_install" -> {
                 val appQuery = step.target.trim()
                 val marketIntent = Intent(
@@ -131,7 +129,10 @@ class MaxActionExecutor(private val context: Context) {
             }
 
             "youtube_play" -> {
-                val query = step.target.trim()
+                val query = step.target
+                    .replace("around", "", ignoreCase = true)
+                    .replace("search", "", ignoreCase = true)
+                    .trim()
                 val ytIntent = Intent(
                     Intent.ACTION_VIEW,
                     Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
@@ -151,13 +152,9 @@ class MaxActionExecutor(private val context: Context) {
                     context.startActivity(webIntent)
                 }
                 if (acc != null) {
-                    delay(900L)
-                    withContext(Dispatchers.IO) {
-                        acc.executeSingle(
-                            "Click on the first video result for '$query' (skip ad if needed)",
-                            brain,
-                            4
-                        )
+                    delay(1200L)
+                    withContext(Dispatchers.Main) {
+                        acc.clickFirstYouTubeVideo()
                     }
                 }
                 ExecutionOutcome("youtube_play: $query")
