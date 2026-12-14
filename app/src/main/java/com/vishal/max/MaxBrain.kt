@@ -1,7 +1,7 @@
 package com.vishal.max
 
-import android.content.Intent
 import android.content.Context
+import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -39,7 +39,8 @@ data class BrainDecision(
     val target: String,
     val extra: String,
     val reply: String,
-    val steps: List<BrainStep> = emptyList()
+    val steps: List<BrainStep> = emptyList(),
+    val keepListening: Boolean = false
 )
 
 class MaxBrain(private val context: Context) {
@@ -50,10 +51,11 @@ class MaxBrain(private val context: Context) {
         .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
+    // Sweet Indian Female Voices (Cartesia Sonic-3) sabse pehle!
     private val voiceIds = listOf(
-        "4459a9a5-69d6-4680-b970-e13dc51845b6",
         "95d51f79-c397-46f9-b49a-23763d3eaa2d",
-        "3b554273-4299-48b9-9aaf-eefd438e3941"
+        "3b554273-4299-48b9-9aaf-eefd438e3941",
+        "4459a9a5-69d6-4680-b970-e13dc51845b6"
     )
 
     private var currentTrack: AudioTrack? = null
@@ -102,7 +104,7 @@ class MaxBrain(private val context: Context) {
                 action = "chat",
                 target = "",
                 extra = "",
-                reply = "बॉस, गिटहब सीक्रेट्स में ग्रोक एपीआई की सेट नहीं है।"
+                reply = "अरे बॉस, गिटहब में ग्रोक एपीआई की सेट नहीं है, पहले वो लगा दो ना!"
             )
         }
 
@@ -113,22 +115,24 @@ class MaxBrain(private val context: Context) {
                 action = "chat",
                 target = "",
                 extra = "",
-                reply = "बॉस, ग्रोक सर्वर एरर $transcript आया है।"
+                reply = "अरे यार, नेटवर्क थोड़ा नखरे दिखा रहा है, एक बार फिर से बोलो ना?"
             )
         }
-        if (transcript.isBlank()) {
+
+        val cleanCheck = transcript.lowercase().replace(".", "").replace(",", "").trim()
+        if (cleanCheck.isBlank() || cleanCheck == "hey siri" || cleanCheck == "hei siri" || cleanCheck == "hey sri") {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
         val normalized = normalizeHinglishTerms(transcript)
 
-        // 1. Instant local commands (Time, Battery, Storage, Reels, PlayStore, YouTube, Open App)
+        // 1. Instant local commands (App Open, Time, Battery, Storage, Reels, PlayStore, YouTube, Controls)
         val fast = tryFastLocalCommand(transcript, normalized)
         if (fast != null) {
             return@withContext fast
         }
 
-        // 2. Smart AI Conversation + Action Router (Baat karni ho toh natural Hindi mein poori baat karega!)
+        // 2. Chulbuli Female Chat + Smart Action Router (Bina "Jaan" shabd ke)
         return@withContext routeWithSmartLlama(apiKey, transcript, normalized, memoryContext)
     }
 
@@ -140,11 +144,12 @@ class MaxBrain(private val context: Context) {
             .replace("reels chalao", "reel chalao", ignoreCase = true)
             .replace("insta lite", "Instagram Lite", ignoreCase = true)
             .replace("instagram.com", "Instagram", ignoreCase = true)
-            .replace("what's a part of my status", "WhatsApp status", ignoreCase = true)
+            .replace("watsapp", "WhatsApp", ignoreCase = true)
             .replace("what's up", "WhatsApp", ignoreCase = true)
             .replace("whats up", "WhatsApp", ignoreCase = true)
             .replace("वाट्स अप", "WhatsApp")
             .replace("व्हाट्सएप", "WhatsApp")
+            .replace("फेसबुक", "Facebook")
             .replace("इंस्टाग्राम", "Instagram")
             .replace("इंस्टा लाइट", "Instagram Lite")
             .replace("यूट्यूब", "YouTube")
@@ -153,6 +158,26 @@ class MaxBrain(private val context: Context) {
             .replace("शॉप्सी", "Shopsy")
             .replace("मीशो", "Meesho")
             .replace("फ्लिपकार्ट", "Flipkart")
+    }
+
+    private fun getHindiAppLabel(englishName: String): String {
+        return when (englishName.lowercase().trim()) {
+            "whatsapp" -> "व्हाट्सएप"
+            "facebook" -> "फेसबुक"
+            "play store" -> "प्ले स्टोर"
+            "youtube" -> "यूट्यूब"
+            "instagram" -> "इंस्टाग्राम"
+            "shopsy" -> "शॉप्सी"
+            "meesho" -> "मीशो"
+            "flipkart" -> "फ्लिपकार्ट"
+            "amazon" -> "अमेज़न"
+            "chrome" -> "क्रोम"
+            "camera" -> "कैमरा"
+            "gallery" -> "गैलरी"
+            "settings" -> "सेटिंग्स"
+            "zarchiver" -> "ज़ेड आर्काइवर"
+            else -> englishName
+        }
     }
 
     private fun getBatteryReport(): String {
@@ -166,13 +191,13 @@ class MaxBrain(private val context: Context) {
             val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
             if (pct >= 0) {
-                if (isCharging) "बॉस, अभी बैटरी $pct प्रतिशत है और फोन चार्ज हो रहा है।"
-                else "बॉस, अभी फोन की बैटरी $pct प्रतिशत बची है।"
+                if (isCharging) "अभी बैटरी $pct प्रतिशत है और फोन चार्ज भी हो रहा है!"
+                else "अभी फोन की बैटरी $pct प्रतिशत बची है, ध्यान रखना हाँ!"
             } else {
-                "बॉस, बैटरी की जानकारी नहीं मिल पाई।"
+                "अरे, बैटरी की जानकारी अभी नहीं दिख रही है।"
             }
         } catch (_: Exception) {
-            "बॉस, बैटरी चेक करने में दिक्कत आई।"
+            "अरे, बैटरी चेक करने में थोड़ी दिक्कत आ गई।"
         }
     }
 
@@ -183,9 +208,9 @@ class MaxBrain(private val context: Context) {
             val availBytes = stat.availableBlocksLong * stat.blockSizeLong
             val totalGb = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0 * 1024.0))
             val freeGb = String.format(Locale.US, "%.1f", availBytes / (1024.0 * 1024.0 * 1024.0))
-            "बॉस, आपके फोन में कुल $totalGb जीबी में से $freeGb जीबी स्टोरेज खाली है।"
+            "तुम्हारे फोन में कुल $totalGb जीबी में से $freeGb जीबी स्टोरेज खाली है!"
         } catch (_: Exception) {
-            "बॉस, स्टोरेज की जानकारी नहीं मिल पाई।"
+            "अरे, स्टोरेज की जानकारी नहीं मिल पाई।"
         }
     }
 
@@ -193,15 +218,15 @@ class MaxBrain(private val context: Context) {
         val now = Date()
         val timeStr = SimpleDateFormat("hh:mm a", Locale("hi", "IN")).format(now)
         val dateStr = SimpleDateFormat("EEEE, d MMMM", Locale("hi", "IN")).format(now)
-        return "बॉस, अभी $timeStr बज रहे हैं और आज $dateStr है।"
+        return "अभी $timeStr बज रहे हैं और आज $dateStr है!"
     }
 
     private fun getHabitSuggestion(): String {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         return when {
-            hour in 5..9 -> "सुबह का वक्त है, क्या आज वर्कआउट या काम की लिस्ट शुरू करें?"
-            hour in 17..20 -> "शाम के 6 बजने वाले हैं, क्या आप जिम या वर्कआउट करने वाले हैं?"
-            hour >= 22 -> "काफी रात हो गई है, क्या मैं डार्क मोड और साइलेंट सेट कर दूँ?"
+            hour in 5..9 -> "सुबह हो गई है, आज का दिन मस्त बनाना है ना?"
+            hour in 17..20 -> "शाम होने वाली है, क्या आज वर्कआउट करने का मूड है?"
+            hour >= 22 -> "काफी रात हो गई है, अब ज़्यादा मत जागो, डार्क मोड ऑन कर दूँ?"
             else -> ""
         }
     }
@@ -216,17 +241,17 @@ class MaxBrain(private val context: Context) {
         if (lower.contains("time kya") || lower.contains("kitne baje") || lower.contains("what is the time") ||
             lower.contains("टाइम क्या") || lower.contains("कितने बजे") || lower.contains("तारीख")
         ) {
-            return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport())
+            return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport(), keepListening = true)
         }
 
         // 2. Battery
         if (lower.contains("battery") || lower.contains("बैटरी")) {
-            return BrainDecision(originalText, "chat", "", "", getBatteryReport())
+            return BrainDecision(originalText, "chat", "", "", getBatteryReport(), keepListening = true)
         }
 
         // 3. Storage
         if (lower.contains("storage") || lower.contains("स्टोरेज") || lower.contains("जगह कितनी")) {
-            return BrainDecision(originalText, "chat", "", "", getStorageReport())
+            return BrainDecision(originalText, "chat", "", "", getStorageReport(), keepListening = true)
         }
 
         // 4. Smart Routines
@@ -236,11 +261,12 @@ class MaxBrain(private val context: Context) {
                 "chat",
                 "",
                 "",
-                "गुड मॉर्निंग बॉस! ${getTimeAndDateReport()} ${getBatteryReport()} ${getHabitSuggestion()}"
+                "गुड मॉर्निंग बॉस! ${getTimeAndDateReport()} ${getBatteryReport()} ${getHabitSuggestion()}",
+                keepListening = true
             )
         }
         if (lower.contains("good night") || lower.contains("गुड नाइट")) {
-            return BrainDecision(originalText, "dark_mode", "on", "", "गुड नाइट बॉस! डार्क मोड ऑन कर दिया है।")
+            return BrainDecision(originalText, "dark_mode", "on", "", "गुड नाइट, स्वीट ड्रीम्स! डार्क मोड ऑन कर दिया है।")
         }
 
         // 5. Instagram Reels Direct Open & Play
@@ -250,7 +276,7 @@ class MaxBrain(private val context: Context) {
                 "instagram_reels",
                 "",
                 "",
-                "इंस्टाग्राम रील्स चला रहा हूँ बॉस!",
+                "लो, इंस्टाग्राम रील्स चला दीं!",
                 steps = listOf(BrainStep("instagram_reels", "", ""))
             )
         }
@@ -262,7 +288,7 @@ class MaxBrain(private val context: Context) {
                 "open_app",
                 "Instagram",
                 "",
-                "इंस्टाग्राम स्टोरी खोल रहा हूँ बॉस!",
+                "इंस्टाग्राम स्टोरी खोल रही हूँ!",
                 steps = listOf(
                     BrainStep("open_app", "Instagram", ""),
                     BrainStep("screen_agent", "Click on 'Your story' at top left", "")
@@ -277,7 +303,7 @@ class MaxBrain(private val context: Context) {
                 "open_app",
                 "WhatsApp",
                 "",
-                "व्हाट्सएप स्टेटस खोल रहा हूँ बॉस!",
+                "व्हाट्सएप स्टेटस खोल रही हूँ!",
                 steps = listOf(
                     BrainStep("open_app", "WhatsApp", ""),
                     BrainStep("screen_agent", "Click on 'Updates' or 'Status' tab in WhatsApp", "")
@@ -308,7 +334,7 @@ class MaxBrain(private val context: Context) {
                     "playstore_install",
                     appQuery,
                     "",
-                    "$appQuery डाउनलोड कर रहा हूँ बॉस!",
+                    "लो, $appQuery डाउनलोड पर लगा रही हूँ!",
                     steps = listOf(BrainStep("playstore_install", appQuery, ""))
                 )
             }
@@ -319,8 +345,6 @@ class MaxBrain(private val context: Context) {
             val cleanQuery = normalizedText
                 .replace("open youtube", "", ignoreCase = true)
                 .replace("youtube", "", ignoreCase = true)
-                .replace("i will play a video on", "", ignoreCase = true)
-                .replace("play a video on", "", ignoreCase = true)
                 .replace("par", "", ignoreCase = true)
                 .replace("pe", "", ignoreCase = true)
                 .replace("per", "", ignoreCase = true)
@@ -342,29 +366,42 @@ class MaxBrain(private val context: Context) {
                 "youtube_play",
                 cleanQuery,
                 "",
-                "यूट्यूब पर $cleanQuery चला रहा हूँ बॉस!",
+                "लो, यूट्यूब पर $cleanQuery चला दिया!",
                 steps = listOf(BrainStep("youtube_play", cleanQuery, ""))
             )
         }
 
-        // 10. Incoming Call Receive / Reject
-        if (lower.contains("call uthao") || lower.contains("answer call") || lower.contains("receive call") || lower.contains("कॉल उठाओ")) {
-            return BrainDecision(originalText, "answer_call", "", "", "कॉल उठा ली है बॉस!")
-        }
-        if (lower.contains("call kaat") || lower.contains("reject call") || lower.contains("end call") || lower.contains("कॉल काट")) {
-            return BrainDecision(originalText, "reject_call", "", "", "कॉल काट दी है बॉस!")
+        // 10. Direct App Open ("Open Facebook", "Open WhatsApp", "WhatsApp open karo", "Instagram kholo")
+        val isMulti = lower.contains(" and ") || lower.contains(" then ") || lower.contains(" aur ") ||
+            lower.contains(" search") || lower.contains(" call ") || lower.contains(" message")
+        if (!isMulti && (lower.startsWith("open ") || lower.endsWith(" open") || lower.contains(" open ") ||
+                lower.contains("kholo") || lower.contains("खोलो") || lower.contains("ओपन"))
+        ) {
+            val cleanApp = normalizedText
+                .replace("open", "", ignoreCase = true)
+                .replace("kholo", "", ignoreCase = true)
+                .replace("karo", "", ignoreCase = true)
+                .replace("ओपन", "")
+                .replace("खोलो", "")
+                .replace("करो", "")
+                .replace(".", "")
+                .trim()
+            if (cleanApp.length in 2..28) {
+                val hindiName = getHindiAppLabel(cleanApp)
+                return BrainDecision(originalText, "open_app", cleanApp, "", "लो, $hindiName खोल दिया!")
+            }
         }
 
-        // 11. Basic Controls (Home, Back, Torch, Volume, Wi-Fi, Bluetooth, Brightness, Dark Mode)
+        // 11. Basic System Controls
         if (lower == "home" || lower == "home screen" || lower.contains("होम स्क्रीन")) {
-            return BrainDecision(originalText, "nav_home", "", "", "होम स्क्रीन आ गई बॉस!")
+            return BrainDecision(originalText, "nav_home", "", "", "होम स्क्रीन पर आ गए!")
         }
         if (lower == "back" || lower == "back karo" || lower.contains("बैक करो")) {
-            return BrainDecision(originalText, "nav_back", "", "", "बैक कर दिया बॉस!")
+            return BrainDecision(originalText, "nav_back", "", "", "बैक कर दिया!")
         }
         if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("टॉर्च") || lower.contains("फ्लैशलाइट")) {
             val off = lower.contains("off") || lower.contains("band") || lower.contains("बंद")
-            return BrainDecision(originalText, "torch", if (off) "off" else "on", "", if (off) "फ्लैशलाइट बंद कर दी बॉस!" else "फ्लैशलाइट जला दी बॉस!")
+            return BrainDecision(originalText, "torch", if (off) "off" else "on", "", if (off) "फ्लैशलाइट बंद कर दी!" else "फ्लैशलाइट जला दी!")
         }
         if (lower.contains("brightness") || lower.contains("ब्राइटनेस")) {
             val mode = when {
@@ -372,11 +409,11 @@ class MaxBrain(private val context: Context) {
                 lower.contains("down") || lower.contains("low") || lower.contains("kam") || lower.contains("कम") -> "down"
                 else -> "up"
             }
-            return BrainDecision(originalText, "brightness", mode, "", "ब्राइटनेस एडजस्ट कर दी बॉस!")
+            return BrainDecision(originalText, "brightness", mode, "", "ब्राइटनेस सेट कर दी!")
         }
         if (lower.contains("dark mode") || lower.contains("डार्क मोड")) {
             val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
-            return BrainDecision(originalText, "dark_mode", state, "", if (state == "on") "डार्क मोड ऑन कर दिया बॉस!" else "डार्क मोड बंद कर दिया बॉस!")
+            return BrainDecision(originalText, "dark_mode", state, "", if (state == "on") "डार्क मोड ऑन कर दिया!" else "डार्क मोड बंद कर दिया!")
         }
         if (lower.contains("read screen") || lower.contains("screen padh") || lower.contains("स्क्रीन पढ़")) {
             return BrainDecision(originalText, "read_screen", "", "", "")
@@ -385,7 +422,7 @@ class MaxBrain(private val context: Context) {
         return null
     }
 
-    // Baat karne aur complex commands ko samajhne wala Smart Llama Router
+    // Chulbuli, Pyari Female Baat-cheet + Smart Action Router (Bina "Jaan" shabd ke)
     private fun routeWithSmartLlama(
         apiKey: String,
         originalText: String,
@@ -402,107 +439,120 @@ class MaxBrain(private val context: Context) {
             .build()
 
         val systemPrompt = """
-You are Max, a warm, intelligent, friendly Hindi voice assistant for Boss (Vishal).
-Decide if the user wants to TALK/CHAT (asking questions, casual conversation like "kya kar rahi ho", "kya kya kar sakti ho", "kaise ho", advice, jokes, general knowledge) OR execute a PHONE ACTION.
+You are a cute, playful ("chulbuli"), warm, caring Indian female voice companion speaking in natural Devanagari Hindi.
+- Speak like a lively, sweet, friendly girl talking to Vishal (call him "बॉस" or "सुनो ना" or "यार", NEVER use the word "जान" or "jaan").
+- Use playful, expressive, natural Hindi tone (e.g., "अरे सुनो ना...", "हाँ जी, मैंने तो खा लिया, तुमने खाया?", "हाय, कितने प्यारे सवाल पूछते हो तुम!", "बताओ ना, और क्या बात करनी है?").
+- Never sound robotic, formal, or like a customer support bot. Never say "मैं एक AI हूँ".
+- Decide whether the user wants to TALK/ASK A QUESTION ("mode": "chat") OR perform a PHONE ACTION ("mode": "action").
+- For ANY question, casual talk, teasing, general knowledge, or emotional chat (like "tumne khana kha liya", "kya kar rahi ho", "kya haal hai", "kuch batao", "how does X work"), ALWAYS choose "mode": "chat" with a complete, sweet, lively 2-4 sentence Devanagari Hindi answer and empty "steps": [].
+- Only choose "mode": "action" when the user explicitly asks to open an app, search inside an app, call, message, or change a phone setting.
 
 Return ONLY valid JSON:
 {
   "mode": "chat" | "action",
-  "reply": "Natural, warm, conversational Devanagari Hindi reply addressing user as 'बॉस'. If mode is 'chat', give a complete, helpful, human-like 2-4 sentence answer!",
+  "reply": "Sweet, playful Devanagari Hindi reply without the word जान",
   "steps": [
     {"action": "open_app" | "screen_agent" | "call" | "whatsapp" | "google_search" | "wifi" | "bluetooth" | "volume", "target": "...", "extra": "..."}
   ]
 }
-
-Rules:
-- If the user is asking a question, greeting, or chatting ("kya kar rahi ho", "tum kya kar sakti ho", "kaun ho", etc.), set mode="chat" and steps=[]. Never run screen_agent for conversation!
-- If mode="action", split multi-step tasks into 2-3 clean steps (e.g., first {"action":"open_app","target":"Shopsy","extra":""}, then {"action":"screen_agent","target":"Search black shoes","extra":""}).
 """.trimIndent()
 
-        val messages = JSONArray().apply {
-            put(JSONObject().apply {
-                put("role", "system")
-                put("content", systemPrompt)
-            })
-            if (memoryContext.isNotBlank()) {
+        val models = fetchFastGroqChatModels(apiKey)
+        for (modelName in models.take(3)) {
+            val messages = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+                if (memoryContext.isNotBlank()) {
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", "Recent chat:\n$memoryContext")
+                    })
+                }
                 put(JSONObject().apply {
                     put("role", "user")
-                    put("content", "Recent context:\n$memoryContext")
+                    put("content", normalizedText)
                 })
             }
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", normalizedText)
-            })
-        }
 
-        val payload = JSONObject().apply {
-            put("model", "llama-3.1-8b-instant")
-            put("messages", messages)
-            put("temperature", 0.4)
-            put("response_format", JSONObject().apply { put("type", "json_object") })
-        }
+            val payload = JSONObject().apply {
+                put("model", modelName)
+                put("messages", messages)
+                put("temperature", 0.65)
+                put("response_format", JSONObject().apply { put("type", "json_object") })
+            }
 
-        val req = Request.Builder()
-            .url(chatUrl)
-            .addHeader("Authorization", "Bearer $apiKey")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
+            val req = Request.Builder()
+                .url(chatUrl)
+                .addHeader("Authorization", "Bearer $apiKey")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
 
-        return try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return BrainDecision(originalText, "chat", "", "", "बॉस, मैं सुन रहा हूँ, बताइए क्या मदद करूँ?")
-                }
-                val raw = resp.body?.string().orEmpty()
-                val content = JSONObject(raw).optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content", "")
-                    .orEmpty()
-                val obj = JSONObject(content)
-                val mode = obj.optString("mode", "chat")
-                val reply = obj.optString("reply", "जी बॉस, बताइए!").ifBlank { "जी बॉस, बताइए!" }
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        val content = JSONObject(raw).optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content", "")
+                            .orEmpty()
+                        val obj = JSONObject(content)
+                        val mode = obj.optString("mode", "chat")
+                        val reply = obj.optString("reply", "").trim()
+                            .replace("जान", "बॉस")
+                            .ifEmpty { "अरे सुनो ना, मैं तुम्हारी ही बात सुन रही हूँ, बोलो क्या बात है?" }
 
-                if (mode == "chat") {
-                    return BrainDecision(originalText, "chat", "", "", reply)
-                }
-
-                val stepsArr = obj.optJSONArray("steps")
-                val parsedSteps = mutableListOf<BrainStep>()
-                if (stepsArr != null) {
-                    for (i in 0 until stepsArr.length()) {
-                        val s = stepsArr.optJSONObject(i) ?: continue
-                        val act = s.optString("action", "").trim()
-                        val tgt = s.optString("target", "").trim()
-                        val ext = s.optString("extra", "").trim()
-                        if (act.isNotEmpty()) {
-                            parsedSteps.add(BrainStep(act, tgt, ext))
+                        if (mode == "chat") {
+                            return BrainDecision(originalText, "chat", "", "", reply, keepListening = true)
                         }
+
+                        val stepsArr = obj.optJSONArray("steps")
+                        val parsedSteps = mutableListOf<BrainStep>()
+                        if (stepsArr != null) {
+                            for (i in 0 until stepsArr.length()) {
+                                val s = stepsArr.optJSONObject(i) ?: continue
+                                val act = s.optString("action", "").trim()
+                                val tgt = s.optString("target", "").trim()
+                                val ext = s.optString("extra", "").trim()
+                                if (act.isNotEmpty()) {
+                                    parsedSteps.add(BrainStep(act, tgt, ext))
+                                }
+                            }
+                        }
+
+                        if (parsedSteps.isEmpty()) {
+                            return BrainDecision(originalText, "chat", "", "", reply, keepListening = true)
+                        }
+                        return BrainDecision(
+                            userSaid = originalText,
+                            action = parsedSteps.first().action,
+                            target = parsedSteps.first().target,
+                            extra = parsedSteps.first().extra,
+                            reply = reply,
+                            steps = parsedSteps,
+                            keepListening = false
+                        )
                     }
                 }
-
-                if (parsedSteps.isEmpty()) {
-                    BrainDecision(originalText, "chat", "", "", reply)
-                } else {
-                    BrainDecision(
-                        userSaid = originalText,
-                        action = parsedSteps.first().action,
-                        target = parsedSteps.first().target,
-                        extra = parsedSteps.first().extra,
-                        reply = reply,
-                        steps = parsedSteps
-                    )
-                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
-            BrainDecision(originalText, "chat", "", "", "जी बॉस, मैं यहीं हूँ—बताइए क्या बात करनी है या क्या काम करना है?")
         }
+
+        return BrainDecision(
+            originalText,
+            "chat",
+            "",
+            "",
+            "अरे यार, मैं तुम्हारी बात बड़े ध्यान से सुन रही हूँ, एक बार फिर से बोलो ना?",
+            keepListening = true
+        )
     }
 
     fun summarizeScreenTextInHindi(rawScreenText: String): String {
         val apiKey = getGroqKey()
-        if (apiKey.isBlank()) return "बॉस, स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
+        if (apiKey.isBlank()) return "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
 
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
@@ -516,7 +566,7 @@ Rules:
         val messages = JSONArray().apply {
             put(JSONObject().apply {
                 put("role", "system")
-                put("content", "You are Max. Explain the visible screen text in 2 short Devanagari Hindi sentences and call the user 'बॉस'.")
+                put("content", "You are a sweet, lively Indian girl explaining what is on the phone screen in 2 short Devanagari Hindi sentences.")
             })
             put(JSONObject().apply {
                 put("role", "user")
@@ -527,7 +577,7 @@ Rules:
         val payload = JSONObject().apply {
             put("model", "llama-3.1-8b-instant")
             put("messages", messages)
-            put("temperature", 0.2)
+            put("temperature", 0.3)
         }
 
         val req = Request.Builder()
@@ -538,7 +588,7 @@ Rules:
 
         return try {
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return "बॉस, स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
+                if (!resp.isSuccessful) return "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
                 val raw = resp.body?.string().orEmpty()
                 JSONObject(raw).optJSONArray("choices")
                     ?.optJSONObject(0)
@@ -546,10 +596,10 @@ Rules:
                     ?.optString("content", "")
                     .orEmpty()
                     .trim()
-                    .ifEmpty { "बॉस, स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}" }
+                    .ifEmpty { "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}" }
             }
         } catch (_: Exception) {
-            "बॉस, स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
+            "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
         }
     }
 
@@ -670,14 +720,13 @@ Rules:
 
     private fun transcribeWithGroqWhisper(apiKey: String, wavBytes: ByteArray): String {
         val audioBody = wavBytes.toRequestBody("audio/wav".toMediaType())
-        // Language parameter hata diya gaya hai taaki Whisper Hindi + English (Hinglish) dono ko bilkul sahi pakde!
         val multipart = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("file", "command.wav", audioBody)
             .addFormDataPart("model", "whisper-large-v3-turbo")
             .addFormDataPart(
                 "prompt",
-                "Instagram par reel chalao, YouTube par comedy video chalao, Insta Lite download karo, WhatsApp par status open karo, Kya kar rahi ho, Tum kya kya kar sakti ho, Time kya ho raha hai, Battery kitni hai."
+                "Open Facebook, Open WhatsApp, WhatsApp open karo, Instagram par reel chalao, YouTube par comedy video chalao, Tumne khana kha liya, Kya kar rahi ho, Time kya ho raha hai."
             )
             .build()
 
