@@ -120,15 +120,15 @@ class MaxBrain(private val context: Context) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
-        val normalized = normalizeHindiAppTerms(transcript)
+        val normalized = normalizeEnglishAppTerms(transcript)
 
-        // 1. Instant local command check (Time, Battery, Storage, Brightness, Dark Mode, Incoming Call, Routines, Open App)
+        // 1. Instant local command check (0ms LLM delay)
         val fast = tryFastLocalCommand(transcript, normalized, memoryContext)
         if (fast != null) {
             return@withContext fast
         }
 
-        // 2. Direct Autonomous Agent routing (Cross-app actions, search, follow, status, etc.)
+        // 2. Direct Autonomous Agent routing (all commands execute in clean English, reply in Hindi)
         val directStep = BrainStep("screen_agent", normalized, "")
         return@withContext BrainDecision(
             userSaid = transcript,
@@ -140,30 +140,39 @@ class MaxBrain(private val context: Context) {
         )
     }
 
-    private fun normalizeHindiAppTerms(raw: String): String {
+    private fun normalizeEnglishAppTerms(raw: String): String {
         return raw
-            .replace("सौप सी", "Shopsy")
-            .replace("सौपसी", "Shopsy")
-            .replace("शॉपी", "Shopsy")
-            .replace("मीशो", "Meesho")
-            .replace("फ्लिपकार्ट", "Flipkart")
-            .replace("अमेज़न", "Amazon")
-            .replace("अमेजन", "Amazon")
-            .replace("इंस्टाग्राम", "Instagram")
-            .replace("वाट्सएप", "WhatsApp")
-            .replace("व्हाट्सएप", "WhatsApp")
-            .replace("यूट्यूब", "YouTube")
-            .replace("यूटूब", "YouTube")
-            .replace("प्ले स्टोर", "Play Store")
-            .replace("जाय जड़ अचीवर", "ZArchiver")
-            .replace("जेड अचीवर", "ZArchiver")
-            .replace("गैलरी", "Gallery")
-            .replace("कैमरा", "Camera")
-            .replace("सेटिंग्स", "Settings")
-            .replace("सेटिंग", "Settings")
-            .replace("क्रोम", "Chrome")
-            .replace("ब्लेक", "Black")
-            .replace("ब्लैक", "Black")
+            .replace("what's up", "WhatsApp", ignoreCase = true)
+            .replace("whats up", "WhatsApp", ignoreCase = true)
+            .replace("what is up", "WhatsApp", ignoreCase = true)
+            .replace("playstore", "Play Store", ignoreCase = true)
+            .replace("place store", "Play Store", ignoreCase = true)
+            .replace("you tube", "YouTube", ignoreCase = true)
+            .replace("insta gram", "Instagram", ignoreCase = true)
+            .replace("shop see", "Shopsy", ignoreCase = true)
+            .replace("shop c", "Shopsy", ignoreCase = true)
+            .replace("me show", "Meesho", ignoreCase = true)
+            .replace("z archiver", "ZArchiver", ignoreCase = true)
+            .replace("the archiver", "ZArchiver", ignoreCase = true)
+    }
+
+    private fun getHindiAppLabel(englishName: String): String {
+        return when (englishName.lowercase().trim()) {
+            "whatsapp" -> "व्हाट्सएप"
+            "play store" -> "प्ले स्टोर"
+            "youtube" -> "यूट्यूब"
+            "instagram" -> "इंस्टाग्राम"
+            "shopsy" -> "शॉप्सी"
+            "meesho" -> "मीशो"
+            "flipkart" -> "फ्लिपकार्ट"
+            "amazon" -> "अमेज़न"
+            "chrome" -> "क्रोम"
+            "camera" -> "कैमरा"
+            "gallery" -> "गैलरी"
+            "settings" -> "सेटिंग्स"
+            "zarchiver" -> "ज़ेड आर्काइवर"
+            else -> englishName
+        }
     }
 
     private fun getBatteryReport(): String {
@@ -227,32 +236,31 @@ class MaxBrain(private val context: Context) {
             .replace(",", "")
             .replace("?", "")
 
-        // 1. Time / Date puchhne par
-        if (lower.contains("time kya") || lower.contains("kya time") || lower.contains("kitne baje") ||
-            lower.contains("samay kya") || lower.contains("टाइम क्या") || lower.contains("कितने बजे") ||
-            lower.contains("समय क्या") || lower.contains("तारीख") || lower.contains("date kya")
+        // 1. Time / Date
+        if (lower.contains("time") || lower.contains("what is the time") || lower.contains("kitne baje") ||
+            lower.contains("date") || lower.contains("today")
         ) {
-            return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport())
+            if (lower.contains("time") || lower.contains("baje") || lower.contains("date")) {
+                return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport())
+            }
         }
 
-        // 2. Battery ki jankari
-        if (lower.contains("battery") || lower.contains("बैटरी") || lower.contains("चार्जिंग")) {
+        // 2. Battery info
+        if (lower.contains("battery") || lower.contains("charging")) {
             return BrainDecision(originalText, "chat", "", "", getBatteryReport())
         }
 
-        // 3. Storage ki jankari
-        if (lower.contains("storage") || lower.contains("space") || lower.contains("memory kitni") ||
-            lower.contains("स्टोरेज") || lower.contains("मेमोरी कितनी") || lower.contains("जगह कितनी")
-        ) {
+        // 3. Storage info
+        if (lower.contains("storage") || lower.contains("space") || lower.contains("free memory")) {
             return BrainDecision(originalText, "chat", "", "", getStorageReport())
         }
 
-        // 4. Smart Routine: "Good Morning" / "Good Night"
-        if (lower.contains("good morning") || lower.contains("गुड मॉर्निंग")) {
+        // 4. Smart Routine: Good Morning / Good Night
+        if (lower.contains("good morning")) {
             val routineReply = "गुड मॉर्निंग बॉस! ${getTimeAndDateReport()} ${getBatteryReport()} ${getHabitSuggestion()}"
             return BrainDecision(originalText, "chat", "", "", routineReply)
         }
-        if (lower.contains("good night") || lower.contains("गुड नाइट")) {
+        if (lower.contains("good night")) {
             return BrainDecision(
                 originalText,
                 "dark_mode",
@@ -262,31 +270,27 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 5. Incoming Call Receive / Reject voice commands
-        if (lower.contains("call uthao") || lower.contains("call receive") || lower.contains("phone uthao") ||
-            lower.contains("कॉल उठाओ") || lower.contains("फोन उठाओ") || lower.contains("रिसीव करो")
-        ) {
+        // 5. Incoming Call Receive / Reject
+        if (lower.contains("answer call") || lower.contains("receive call") || lower.contains("pick up") || lower.contains("call uthao")) {
             return BrainDecision(originalText, "answer_call", "", "", "कॉल उठा ली है बॉस!")
         }
-        if (lower.contains("call kaat") || lower.contains("call cut") || lower.contains("call reject") ||
-            lower.contains("कॉल काट") || lower.contains("फोन काट") || lower.contains("रिजेक्ट करो")
-        ) {
+        if (lower.contains("reject call") || lower.contains("end call") || lower.contains("decline call") || lower.contains("cut call") || lower.contains("call kaat")) {
             return BrainDecision(originalText, "reject_call", "", "", "कॉल काट दी है बॉस!")
         }
 
         // 6. Brightness Adjust
-        if (lower.contains("brightness") || lower.contains("ब्राइटनेस") || lower.contains("रोशनी")) {
+        if (lower.contains("brightness")) {
             val mode = when {
-                lower.contains("full") || lower.contains("max") || lower.contains("100") || lower.contains("फुल") -> "max"
-                lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("कम") -> "down"
+                lower.contains("full") || lower.contains("max") || lower.contains("100") -> "max"
+                lower.contains("down") || lower.contains("low") || lower.contains("decrease") || lower.contains("kam") -> "down"
                 else -> "up"
             }
             return BrainDecision(originalText, "brightness", mode, "", "ब्राइटनेस एडजस्ट कर दी बॉस!")
         }
 
         // 7. Dark Mode Toggle
-        if (lower.contains("dark mode") || lower.contains("डार्क मोड") || lower.contains("night mode")) {
-            val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद") || lower.contains("हटा")) "off" else "on"
+        if (lower.contains("dark mode") || lower.contains("night mode")) {
+            val state = if (lower.contains("off") || lower.contains("disable") || lower.contains("band")) "off" else "on"
             return BrainDecision(
                 originalText,
                 "dark_mode",
@@ -297,7 +301,7 @@ class MaxBrain(private val context: Context) {
         }
 
         // 8. Instagram Story / Status Open
-        if (lower.contains("instagram") && (lower.contains("status") || lower.contains("story") || lower.contains("स्टेटस") || lower.contains("स्टोरी"))) {
+        if (lower.contains("instagram") && (lower.contains("status") || lower.contains("story"))) {
             return BrainDecision(
                 originalText,
                 "screen_agent",
@@ -307,66 +311,62 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        val isMulti = lower.contains("aur") || lower.contains("phir") || lower.contains("split") ||
-            lower.contains("follow") || lower.contains("status") || lower.contains("download") ||
-            lower.contains("search") || lower.contains("और") || lower.contains("फिर") ||
-            lower.contains("सर्च") || lower.contains("फॉलो") || lower.contains("सेम टैम") ||
-            lower.contains("एक साथ") || lower.contains("कॉल") || lower.contains("call")
+        val isMulti = lower.contains(" and ") || lower.contains(" then ") || lower.contains(" aur ") ||
+            lower.contains(" split") || lower.contains(" follow") || lower.contains(" status") ||
+            lower.contains(" download") || lower.contains(" search") || lower.contains(" call ")
 
         if (!isMulti) {
-            if (lower == "home" || lower == "home screen" || lower.contains("home par") || lower.contains("होम")) {
+            if (lower == "home" || lower == "go home" || lower == "home screen") {
                 return BrainDecision(originalText, "nav_home", "", "", "होम स्क्रीन आ गई बॉस!")
             }
-            if (lower == "back" || lower == "back karo" || lower.contains("peeche") || lower.contains("बैक") || lower.contains("पीछे")) {
+            if (lower == "back" || lower == "go back" || lower == "back karo") {
                 return BrainDecision(originalText, "nav_back", "", "", "बैक कर दिया बॉस!")
             }
             if (lower.contains("recent")) {
                 return BrainDecision(originalText, "nav_recents", "", "", "रीसेंट ऐप्स खोल दिए बॉस!")
             }
-            if (lower.contains("scroll") || lower.contains("swipe") || lower.contains("स्क्रॉल")) {
-                val dir = when {
-                    lower.contains("up") || lower.contains("upar") || lower.contains("ऊपर") -> "up"
-                    else -> "down"
-                }
+            if (lower.contains("scroll") || lower.contains("swipe")) {
+                val dir = if (lower.contains("up") || lower.contains("upar")) "up" else "down"
                 return BrainDecision(originalText, "scroll", dir, "", "स्क्रॉल कर दिया बॉस!")
             }
-            if (lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("वाई-फाई") || lower.contains("वाईफाई")) {
-                val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
+            if (lower.contains("wi-fi") || lower.contains("wifi")) {
+                val state = if (lower.contains("off") || lower.contains("disable") || lower.contains("band")) "off" else "on"
                 return BrainDecision(originalText, "wifi", state, "", if (state == "on") "वाई-फाई ऑन कर दिया बॉस!" else "वाई-फाई बंद कर दिया बॉस!")
             }
-            if (lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) {
-                val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
+            if (lower.contains("bluetooth")) {
+                val state = if (lower.contains("off") || lower.contains("disable") || lower.contains("band")) "off" else "on"
                 return BrainDecision(originalText, "bluetooth", state, "", if (state == "on") "ब्लूटूथ ऑन कर दिया बॉस!" else "ब्लूटूथ बंद कर दिया बॉस!")
             }
-            if (lower.contains("mobile data") || lower.contains("internet") || lower.contains("डेटा")) {
-                val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
+            if (lower.contains("mobile data") || lower.contains("internet")) {
+                val state = if (lower.contains("off") || lower.contains("disable") || lower.contains("band")) "off" else "on"
                 return BrainDecision(originalText, "mobile_data", state, "", "मोबाइल डेटा सेट कर दिया बॉस!")
             }
-            if (lower.contains("volume") || lower.contains("वॉल्यूम") || lower.contains("आवाज")) {
-                val dir = if (lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("कम")) "down" else "up"
+            if (lower.contains("volume")) {
+                val dir = if (lower.contains("down") || lower.contains("low") || lower.contains("decrease") || lower.contains("kam")) "down" else "up"
                 return BrainDecision(originalText, "volume", dir, "", "आवाज़ एडजस्ट कर दी बॉस!")
             }
-            if (lower.contains("flashlight") || lower.contains("torch") || lower.contains("टॉर्च") || lower.contains("फ्लैशलाइट")) {
-                val off = lower.contains("off") || lower.contains("band") || lower.contains("बंद")
+            if (lower.contains("flashlight") || lower.contains("torch")) {
+                val off = lower.contains("off") || lower.contains("band")
                 return BrainDecision(originalText, "torch", if (off) "off" else "on", "", if (off) "फ्लैशलाइट बंद कर दी बॉस!" else "फ्लैशलाइट जला दी बॉस!")
             }
-            if (lower.contains("read screen") || lower.contains("screen padh") || lower.contains("screen par kya") || lower.contains("स्क्रीन") || lower.contains("पढ़")) {
+            if (lower.contains("read screen") || lower.contains("what is on screen") || lower.contains("screen padh")) {
                 return BrainDecision(originalText, "read_screen", "", "", "")
             }
-            if (lower.contains("kholo") || lower.contains("open") || lower.contains("chalao") || lower.contains("खोलो") || lower.contains("चलाओ") || lower.contains("ओपन")) {
+            if (lower.startsWith("open ") || lower.endsWith(" open") || lower.contains(" open ") ||
+                lower.contains("kholo") || lower.contains("launch ")
+            ) {
                 val cleanApp = normalizedText
-                    .replace("open", "", true)
-                    .replace("kholo", "", true)
-                    .replace("chalao", "", true)
-                    .replace("karo", "", true)
-                    .replace("ओपन", "")
-                    .replace("खोलो", "")
-                    .replace("चलाओ", "")
-                    .replace("करो", "")
+                    .replace("open", "", ignoreCase = true)
+                    .replace("launch", "", ignoreCase = true)
+                    .replace("kholo", "", ignoreCase = true)
+                    .replace("karo", "", ignoreCase = true)
+                    .replace("please", "", ignoreCase = true)
+                    .replace("the", "", ignoreCase = true)
                     .replace(".", "")
                     .trim()
                 if (cleanApp.length in 2..28) {
-                    return BrainDecision(originalText, "open_app", cleanApp, "", "$cleanApp खोल दिया बॉस!")
+                    val hindiName = getHindiAppLabel(cleanApp)
+                    return BrainDecision(originalText, "open_app", cleanApp, "", "$hindiName खोल दिया बॉस!")
                 }
             }
         }
@@ -389,7 +389,7 @@ class MaxBrain(private val context: Context) {
         val messages = JSONArray().apply {
             put(JSONObject().apply {
                 put("role", "system")
-                put("content", "Tum Max ho. Screen par dikh raha raw text 2 chhoti Devanagari Hindi lines mein samjhao aur user ko 'बॉस' bulao.")
+                put("content", "You are Max. Explain the visible screen text in 2 short Devanagari Hindi sentences and call the user 'बॉस'.")
             })
             put(JSONObject().apply {
                 put("role", "user")
@@ -547,10 +547,10 @@ class MaxBrain(private val context: Context) {
             .setType(MultipartBody.FORM)
             .addFormDataPart("file", "command.wav", audioBody)
             .addFormDataPart("model", "whisper-large-v3-turbo")
-            .addFormDataPart("language", "hi")
+            .addFormDataPart("language", "en")
             .addFormDataPart(
                 "prompt",
-                "टाइम क्या हो रहा है, बैटरी कितनी है, स्टोरेज कितना खाली है, ब्राइटनेस बढ़ाओ, डार्क मोड ऑन करो, कॉल उठाओ, Instagram पर status open करो, Shopsy पर Black shoes सर्च करो."
+                "Open WhatsApp, Open Play Store, Open YouTube, Open Instagram, Open Instagram story, Open Shopsy, Search black shoes on Shopsy, Open Meesho, Open Flipkart, Open ZArchiver, What is the time, Check battery, Check storage, Turn on Wi-Fi, Turn on Bluetooth, Increase brightness, Turn on dark mode."
             )
             .build()
 
