@@ -65,6 +65,17 @@ class MaxActionExecutor(private val context: Context) {
                 }
             }
 
+            "instagram_reels" -> {
+                openInstalledApp("Instagram")
+                if (acc != null) {
+                    delay(1200L)
+                    withContext(Dispatchers.Main) {
+                        acc.clickInstagramReelsTab()
+                    }
+                }
+                ExecutionOutcome("instagram_reels_opened")
+            }
+
             "playstore_install" -> {
                 val appQuery = step.target.trim()
                 val marketIntent = Intent(
@@ -86,15 +97,22 @@ class MaxActionExecutor(private val context: Context) {
                     context.startActivity(webIntent)
                 }
                 if (acc != null) {
-                    delay(900L)
-                    val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle(
-                            "Click on '$appQuery' or click the 'Install' button directly on Play Store",
-                            brain,
-                            4
-                        )
+                    delay(1200L)
+                    val clickedDirect = withContext(Dispatchers.Main) {
+                        acc.clickPlayStoreInstallButton()
                     }
-                    ExecutionOutcome("playstore_install($appQuery): ${res.message}")
+                    if (!clickedDirect) {
+                        val res = withContext(Dispatchers.IO) {
+                            acc.executeSingle(
+                                "Click on '$appQuery' app card and click Install",
+                                brain,
+                                4
+                            )
+                        }
+                        ExecutionOutcome("playstore_install($appQuery): ${res.message}")
+                    } else {
+                        ExecutionOutcome("playstore_install_clicked($appQuery)")
+                    }
                 } else {
                     ExecutionOutcome("playstore_opened($appQuery)")
                 }
@@ -299,7 +317,7 @@ class MaxActionExecutor(private val context: Context) {
                     withContext(Dispatchers.IO) {
                         acc.executeSingle(
                             if (wantOn) "Open Quick Settings or Wi-Fi settings and turn Wi-Fi ON"
-                            else "Open Quick Settings or Wi-Fi settings and turn Wi-Fi OFF",
+                            else "Open Quick Settings or Wi--Fi settings and turn Wi-Fi OFF",
                             brain,
                             4
                         )
