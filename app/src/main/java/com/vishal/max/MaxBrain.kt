@@ -79,7 +79,7 @@ class MaxBrain(private val context: Context) {
    - Torch हो -> [{"action":"torch","target":"on"|"off","extra":""}]
    - Screen read हो -> [{"action":"read_screen","target":"","extra":""}]
 
-सिर्फ़ वैध JSON लौटाओ:
+सिर्फ़ वैध JSON लौटाओ (बिना किसी अतिरिक्त टेक्स्ट के):
 {"mode":"chat"|"action","reply":"स्त्रीलिंग हिंदी जवाब","steps":[...]}
 """.trimIndent()
 
@@ -112,7 +112,6 @@ class MaxBrain(private val context: Context) {
         }
     }
 
-    // Dual Cloud Hindi Female Voice (Bina Android TTS aur bina credit limit ke)
     suspend fun speakText(text: String) = withContext(Dispatchers.IO) {
         val clean = text
             .replace("*", "")
@@ -149,7 +148,6 @@ class MaxBrain(private val context: Context) {
         return result.take(3)
     }
 
-    // Primary Cloud Female Voice: Aditi (Indian Hindi Female Voice)
     private fun fetchAditiIndianFemaleMp3(text: String): ByteArray? {
         return try {
             val formBody = FormBody.Builder()
@@ -182,7 +180,6 @@ class MaxBrain(private val context: Context) {
         }
     }
 
-    // Backup Cloud Female Voice
     private fun fetchGoogleTranslateHindiMp3(text: String): ByteArray? {
         val url = HttpUrl.Builder()
             .scheme("https")
@@ -334,14 +331,10 @@ class MaxBrain(private val context: Context) {
             .addPathSegment("completions")
             .build()
 
-        val models = listOf(
-            "llama-3.1-8b-instant",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "openai/gpt-oss-20b"
-        )
+        val models = fetchLiveGroqModels(apiKey)
 
         var lastErrCode = 0
-        for (modelName in models) {
+        for (modelName in models.take(4)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -359,12 +352,12 @@ class MaxBrain(private val context: Context) {
                 })
             }
 
+            // No strict response_format so HTTP 400 never happens
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
                 put("temperature", 0.2)
                 put("max_tokens", 320)
-                put("response_format", JSONObject().apply { put("type", "json_object") })
             }
 
             val req = Request.Builder()
@@ -496,11 +489,7 @@ class MaxBrain(private val context: Context) {
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return "{\"action\":\"fail\",\"reason\":\"API key missing\"}"
 
-        val models = listOf(
-            "llama-3.1-8b-instant",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "openai/gpt-oss-20b"
-        )
+        val models = fetchLiveGroqModels(apiKey)
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
             .host("api.groq.com")
@@ -511,20 +500,24 @@ class MaxBrain(private val context: Context) {
             .build()
 
         var lastCode = 0
-        for (modelName in models) {
+        for (modelName in models.take(4)) {
             val messages = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", "Respond ONLY with a single valid JSON object. No markdown, no extra words.")
+                })
                 put(JSONObject().apply {
                     put("role", "user")
                     put("content", prompt)
                 })
             }
 
+            // No strict response_format so HTTP 400 never happens
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
                 put("temperature", 0.0)
                 put("max_tokens", 140)
-                put("response_format", JSONObject().apply { put("type", "json_object") })
             }
 
             val req = Request.Builder()
@@ -537,7 +530,7 @@ class MaxBrain(private val context: Context) {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         lastCode = resp.code
-                        if (resp.code == 429) Thread.sleep(700L)
+                        if (resp.code == 429) Thread.sleep(600L)
                     } else {
                         val raw = resp.body?.string().orEmpty()
                         val content = JSONObject(raw).optJSONArray("choices")
@@ -546,7 +539,7 @@ class MaxBrain(private val context: Context) {
                             ?.optString("content", "")
                             .orEmpty()
                             .trim()
-                        if (content.isNotEmpty()) return content
+                        if (content.contains("{") && content.contains("}")) return content
                     }
                 }
             } catch (e: Exception) {
@@ -554,6 +547,64 @@ class MaxBrain(private val context: Context) {
             }
         }
         return "{\"action\":\"fail\",\"reason\":\"HTTP $lastCode\"}"
+    }
+
+    private fun fetchLiveGroqModels(apiKey: String): List<String> {
+        val modelsUrl = HttpUrl.Builder()
+            .scheme("https")
+            .host("api.groq.com")
+            .addPathSegment("openai")
+            .addPathSegment("v1")
+            .addPathSegment("models")
+            .build()
+
+        val req = Request.Builder()
+            .url(modelsUrl)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .get()
+            .build()
+
+        val liveList = mutableListOf<String>()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val raw = resp.body?.string().orEmpty()
+                    val data = JSONObject(raw).optJSONArray("data")
+                    if (data != null) {
+                        for (i in 0 until data.length()) {
+                            val id = data.optJSONObject(i)?.optString("id", "").orEmpty()
+                            if (id.isNotBlank() &&
+                                !id.contains("whisper", ignoreCase = true) &&
+                                !id.contains("tts", ignoreCase = true) &&
+                                !id.contains("guard", ignoreCase = true) &&
+                                !id.contains("prompt", ignoreCase = true)
+                            ) {
+                                liveList.add(id)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        val preferred = listOf(
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "qwen/qwen3-32b"
+        )
+        val ordered = mutableListOf<String>()
+        for (p in preferred) {
+            if (liveList.contains(p)) ordered.add(p)
+        }
+        for (m in liveList) {
+            if (!ordered.contains(m)) ordered.add(m)
+        }
+        if (ordered.isEmpty()) {
+            ordered.add("llama-3.1-8b-instant")
+        }
+        return ordered
     }
 
     private fun transcribeWithGroqWhisper(apiKey: String, wavBytes: ByteArray): String {
@@ -595,4 +646,4 @@ class MaxBrain(private val context: Context) {
             "ERR_NET_${e.javaClass.simpleName}"
         }
     }
-}
+}  
