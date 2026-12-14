@@ -39,7 +39,7 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < steps.size - 1) {
-                delay(650L)
+                delay(750L)
             }
         }
 
@@ -62,6 +62,33 @@ class MaxActionExecutor(private val context: Context) {
                     ExecutionOutcome("${step.target} -> ${res.message}")
                 } else {
                     ExecutionOutcome("${step.target} nahi mila")
+                }
+            }
+
+            // Pinterest, Shopsy, Instagram aadi kisi bhi app ke andar search icon dabakar text likhta aur search karta hai
+            "app_search" -> {
+                val appName = step.target.trim()
+                val query = step.extra.trim()
+                openInstalledApp(appName)
+                if (acc != null && query.isNotEmpty()) {
+                    delay(1300L)
+                    val ok = withContext(Dispatchers.Main) {
+                        acc.searchInsideActiveApp(query)
+                    }
+                    if (!ok) {
+                        val res = withContext(Dispatchers.IO) {
+                            acc.executeSingle(
+                                "Tap search bar, type '$query', and press search button",
+                                brain,
+                                5
+                            )
+                        }
+                        ExecutionOutcome("app_search($appName: $query) -> ${res.message}")
+                    } else {
+                        ExecutionOutcome("app_search($appName: $query)")
+                    }
+                } else {
+                    ExecutionOutcome("app_opened($appName)")
                 }
             }
 
