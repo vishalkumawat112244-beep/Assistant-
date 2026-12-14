@@ -76,8 +76,8 @@ class MaxBrain(private val context: Context) {
     fun playInstantWakeBeep() {
         try {
             val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 130)
-            Thread.sleep(150L)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 110)
+            Thread.sleep(120L)
             tg.release()
         } catch (_: Exception) {
         }
@@ -122,13 +122,26 @@ class MaxBrain(private val context: Context) {
 
         val normalized = normalizeEnglishAppTerms(transcript)
 
-        // 1. Instant local command check (0ms LLM delay)
+        // 1. Instant single-step local commands (0ms LLM delay)
         val fast = tryFastLocalCommand(transcript, normalized, memoryContext)
         if (fast != null) {
             return@withContext fast
         }
 
-        // 2. Direct Autonomous Agent routing (all commands execute in clean English, reply in Hindi)
+        // 2. Superfast Multi-Step Splitter: Bade command ko 2-3 hisson mein tod kar step-by-step chalata hai!
+        val multiSteps = buildSmartMultiSteps(normalized)
+        if (multiSteps.isNotEmpty()) {
+            return@withContext BrainDecision(
+                userSaid = transcript,
+                action = multiSteps.first().action,
+                target = multiSteps.first().target,
+                extra = multiSteps.first().extra,
+                reply = "हो गया बॉस!",
+                steps = multiSteps
+            )
+        }
+
+        // 3. Fallback single-goal agent
         val directStep = BrainStep("screen_agent", normalized, "")
         return@withContext BrainDecision(
             userSaid = transcript,
@@ -138,6 +151,98 @@ class MaxBrain(private val context: Context) {
             reply = "हो गया बॉस!",
             steps = listOf(directStep)
         )
+    }
+
+    // Bade commands ko 2-3 hisson mein todne wala smart splitter
+    private fun buildSmartMultiSteps(normalized: String): List<BrainStep> {
+        val lower = normalized.lowercase().trim()
+
+        // Case A: Play Store download/install shortcut (Seedha search page khol kar Install click karega -> 3x faster!)
+        if (lower.contains("play store") && (lower.contains("download") || lower.contains("install") || lower.contains("search"))) {
+            val appQuery = normalized
+                .replace("open play store", "", ignoreCase = true)
+                .replace("play store", "", ignoreCase = true)
+                .replace("and", "", ignoreCase = true)
+                .replace("then", "", ignoreCase = true)
+                .replace("download", "", ignoreCase = true)
+                .replace("install", "", ignoreCase = true)
+                .replace("search", "", ignoreCase = true)
+                .replace("karo", "", ignoreCase = true)
+                .replace(",", " ")
+                .replace(".", " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+
+            if (appQuery.isNotEmpty()) {
+                return listOf(
+                    BrainStep("playstore_install", appQuery, "")
+                )
+            }
+        }
+
+        // Case B: YouTube search & play shortcut (Seedha YouTube search khol kar pehla video play karega!)
+        if (lower.contains("youtube") && (lower.contains("play") || lower.contains("search") || lower.contains("song") || lower.contains("video"))) {
+            val ytQuery = normalized
+                .replace("open youtube", "", ignoreCase = true)
+                .replace("youtube", "", ignoreCase = true)
+                .replace("and", "", ignoreCase = true)
+                .replace("then", "", ignoreCase = true)
+                .replace("search", "", ignoreCase = true)
+                .replace("play", "", ignoreCase = true)
+                .replace("karo", "", ignoreCase = true)
+                .replace(",", " ")
+                .replace(".", " ")
+                .trim()
+                .replace(Regex("\\s+"), " ")
+
+            if (ytQuery.isNotEmpty()) {
+                return listOf(
+                    BrainStep("youtube_play", ytQuery, "")
+                )
+            }
+        }
+
+        // Case C: "Open [App], [baaki kaam]" -> Pehle Step 1 mein App kholega, phir Step 2-3 mein kaam karega!
+        val knownApps = listOf(
+            "WhatsApp", "Instagram", "Shopsy", "Meesho", "Flipkart",
+            "Amazon", "YouTube", "Play Store", "Chrome", "ZArchiver",
+            "Settings", "Camera", "Gallery", "Phone", "Messages"
+        )
+        for (app in knownApps) {
+            if (lower.contains("open ${app.lowercase()}") || lower.startsWith("${app.lowercase()} ")) {
+                val remainder = normalized
+                    .replace("open $app", "", ignoreCase = true)
+                    .replace(app, "", ignoreCase = true)
+                    .trim(',', '.', ' ', '-')
+                    .removePrefix("and ")
+                    .removePrefix("then ")
+                    .removePrefix("aur ")
+                    .trim()
+
+                if (remainder.length >= 3) {
+                    val steps = mutableListOf<BrainStep>()
+                    // Step 1: Turant App kholo (bina Max screen mein atke)
+                    steps.add(BrainStep("open_app", app, ""))
+
+                    // Agar remainder mein "and" / "then" / "," se 2 kaam hain toh unhe bhi 2 hisson mein todo
+                    val subParts = remainder
+                        .split(Regex("(?i)\\s+(and|then|aur|phir)\\s+|,"))
+                        .map { it.trim() }
+                        .filter { it.length >= 3 }
+
+                    if (subParts.size >= 2) {
+                        for (part in subParts.take(2)) {
+                            steps.add(BrainStep("screen_agent", "Inside $app: $part", ""))
+                        }
+                    } else {
+                        steps.add(BrainStep("screen_agent", "Inside $app: $remainder", ""))
+                    }
+                    return steps
+                }
+            }
+        }
+
+        return emptyList()
     }
 
     private fun normalizeEnglishAppTerms(raw: String): String {
@@ -236,26 +341,18 @@ class MaxBrain(private val context: Context) {
             .replace(",", "")
             .replace("?", "")
 
-        // 1. Time / Date
-        if (lower.contains("time") || lower.contains("what is the time") || lower.contains("kitne baje") ||
-            lower.contains("date") || lower.contains("today")
-        ) {
-            if (lower.contains("time") || lower.contains("baje") || lower.contains("date")) {
-                return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport())
-            }
+        if (lower.contains("time") || lower.contains("kitne baje") || lower.contains("date")) {
+            return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport())
         }
 
-        // 2. Battery info
         if (lower.contains("battery") || lower.contains("charging")) {
             return BrainDecision(originalText, "chat", "", "", getBatteryReport())
         }
 
-        // 3. Storage info
         if (lower.contains("storage") || lower.contains("space") || lower.contains("free memory")) {
             return BrainDecision(originalText, "chat", "", "", getStorageReport())
         }
 
-        // 4. Smart Routine: Good Morning / Good Night
         if (lower.contains("good morning")) {
             val routineReply = "गुड मॉर्निंग बॉस! ${getTimeAndDateReport()} ${getBatteryReport()} ${getHabitSuggestion()}"
             return BrainDecision(originalText, "chat", "", "", routineReply)
@@ -270,7 +367,6 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 5. Incoming Call Receive / Reject
         if (lower.contains("answer call") || lower.contains("receive call") || lower.contains("pick up") || lower.contains("call uthao")) {
             return BrainDecision(originalText, "answer_call", "", "", "कॉल उठा ली है बॉस!")
         }
@@ -278,7 +374,6 @@ class MaxBrain(private val context: Context) {
             return BrainDecision(originalText, "reject_call", "", "", "कॉल काट दी है बॉस!")
         }
 
-        // 6. Brightness Adjust
         if (lower.contains("brightness")) {
             val mode = when {
                 lower.contains("full") || lower.contains("max") || lower.contains("100") -> "max"
@@ -288,7 +383,6 @@ class MaxBrain(private val context: Context) {
             return BrainDecision(originalText, "brightness", mode, "", "ब्राइटनेस एडजस्ट कर दी बॉस!")
         }
 
-        // 7. Dark Mode Toggle
         if (lower.contains("dark mode") || lower.contains("night mode")) {
             val state = if (lower.contains("off") || lower.contains("disable") || lower.contains("band")) "off" else "on"
             return BrainDecision(
@@ -300,20 +394,24 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 8. Instagram Story / Status Open
         if (lower.contains("instagram") && (lower.contains("status") || lower.contains("story"))) {
             return BrainDecision(
                 originalText,
-                "screen_agent",
-                "Open Instagram and click on 'Your story' at the top left to open Instagram story",
+                "open_app",
+                "Instagram",
                 "",
-                "इंस्टाग्राम स्टोरी खोल रहा हूँ बॉस!"
+                "इंस्टाग्राम स्टोरी खोल रहा हूँ बॉस!",
+                steps = listOf(
+                    BrainStep("open_app", "Instagram", ""),
+                    BrainStep("screen_agent", "Click on 'Your story' at top left", "")
+                )
             )
         }
 
         val isMulti = lower.contains(" and ") || lower.contains(" then ") || lower.contains(" aur ") ||
             lower.contains(" split") || lower.contains(" follow") || lower.contains(" status") ||
-            lower.contains(" download") || lower.contains(" search") || lower.contains(" call ")
+            lower.contains(" download") || lower.contains(" install") || lower.contains(" search") ||
+            lower.contains(" call ")
 
         if (!isMulti) {
             if (lower == "home" || lower == "go home" || lower == "home screen") {
@@ -550,7 +648,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("language", "en")
             .addFormDataPart(
                 "prompt",
-                "Open WhatsApp, Open Play Store, Open YouTube, Open Instagram, Open Instagram story, Open Shopsy, Search black shoes on Shopsy, Open Meesho, Open Flipkart, Open ZArchiver, What is the time, Check battery, Check storage, Turn on Wi-Fi, Turn on Bluetooth, Increase brightness, Turn on dark mode."
+                "Open Play Store and download Instagram Lite, Open WhatsApp, Open YouTube and play song, Open Instagram story, Open Shopsy and search black shoes, What is the time, Check battery, Check storage."
             )
             .build()
 
