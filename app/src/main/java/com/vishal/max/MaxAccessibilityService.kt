@@ -45,7 +45,69 @@ class MaxAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    // YouTube search results page par bina LLM loop ke seedha pehle video par direct click karta hai
+    // Instagram khulne ke baad bottom bar ke Reels tab par direct click karta hai
+    fun clickInstagramReelsTab(): Boolean {
+        val root = getActiveAppRoot() ?: return false
+        val reelsNode = findNodeByDescOrText(root, "reels")
+        if (reelsNode != null) {
+            var cur: AccessibilityNodeInfo? = reelsNode
+            while (cur != null) {
+                if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+                cur = cur.parent
+            }
+            val r = Rect()
+            reelsNode.getBoundsInScreen(r)
+            if (r.centerX() > 0 && r.centerY() > 0) {
+                tapScreenPoint(r.centerX().toFloat(), r.centerY().toFloat())
+                return true
+            }
+        }
+        // Fallback: Instagram bottom bar mein 4th icon (Reels) ki exact position
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        tapScreenPoint(screenW * 0.70f, screenH * 0.96f)
+        return true
+    }
+
+    // Play Store search page par pehle result ke Install button par direct click karta hai
+    fun clickPlayStoreInstallButton(): Boolean {
+        val root = getActiveAppRoot() ?: return false
+        val installNode = findNodeByDescOrText(root, "install")
+        if (installNode != null) {
+            var cur: AccessibilityNodeInfo? = installNode
+            while (cur != null) {
+                if (cur.isClickable && cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+                cur = cur.parent
+            }
+            val r = Rect()
+            installNode.getBoundsInScreen(r)
+            if (r.centerX() > 0 && r.centerY() > 0) {
+                tapScreenPoint(r.centerX().toFloat(), r.centerY().toFloat())
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findNodeByDescOrText(node: AccessibilityNodeInfo, targetLower: String): AccessibilityNodeInfo? {
+        if (!node.isVisibleToUser) return null
+        val t = node.text?.toString()?.lowercase()?.trim().orEmpty()
+        val d = node.contentDescription?.toString()?.lowercase()?.trim().orEmpty()
+        if (t == targetLower || d == targetLower || d.startsWith("$targetLower ")) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findNodeByDescOrText(child, targetLower)
+            if (found != null) return found
+        }
+        return null
+    }
+
     fun clickFirstYouTubeVideo(): Boolean {
         val root = getActiveAppRoot() ?: return false
         val screenH = resources.displayMetrics.heightPixels
@@ -68,7 +130,6 @@ class MaxAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Fallback: Search bar (top 22%) ke neeche pehle video card par direct tap
         tapScreenPoint(screenW * 0.5f, screenH * 0.34f)
         return true
     }
@@ -78,7 +139,6 @@ class MaxAccessibilityService : AccessibilityService() {
         val r = Rect()
         node.getBoundsInScreen(r)
 
-        // Top search bar aur filter chips (top 23%) ko chhod kar video area (23% se 75%) check karo
         if (r.top > (screenH * 0.23f).toInt() && r.bottom < (screenH * 0.78f).toInt() && r.height() > 120) {
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
             val txt = node.text?.toString()?.lowercase().orEmpty()
@@ -171,12 +231,12 @@ class MaxAccessibilityService : AccessibilityService() {
         }
 
         val d = resources.displayMetrics.density
+        // Capsule par click karne par chalta hua kaam wahin ruk jaayega (service band nahi hogi!)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            (122f * d).toInt(),
+            (110f * d).toInt(),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
@@ -185,6 +245,12 @@ class MaxAccessibilityService : AccessibilityService() {
 
         val gv = EdgeGlowView(this)
         gv.isThinking = thinking
+        gv.setOnClickListener {
+            // Chalte hue agent aur bolne ko wahin rok do, lekin background service chalu rakho
+            activeAgent?.stopFlag = true
+            MaxService.lastDebugStatus.value = "Capsule tap: Kaam wahin rok diya (Hey Siri chalu hai)"
+            hideTrustedOverlay()
+        }
         try {
             wm.addView(gv, lp)
             trustedGlowView = gv
