@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.os.Build
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -160,7 +161,7 @@ class MaxAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Center punch-hole camera ke theek neeche (y = 38dp) non-blocking pill overlay
+    // Bilkul top edge par punch-hole camera ke upar black Dynamic Island pill
     fun showTrustedOverlay(thinking: Boolean = false) {
         val wm = windowManager ?: return
         val existing = trustedGlowView
@@ -173,15 +174,20 @@ class MaxAccessibilityService : AccessibilityService() {
         val d = resources.displayMetrics.density
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            (64f * d).toInt(),
+            (58f * d).toInt(),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        lp.y = (38f * d).toInt()
+        lp.y = 0
 
         val gv = EdgeGlowView(this)
         gv.isThinking = thinking
