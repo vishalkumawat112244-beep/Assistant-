@@ -48,7 +48,6 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < baseSteps.size - 1) {
-                // App ko poori tarah load hone ke liye 2.4 second dena zaroori hai
                 val waitMs = if (step.action == "open_app") 2400L else 1100L
                 delay(waitMs)
             }
@@ -201,15 +200,12 @@ class MaxActionExecutor(private val context: Context) {
             "brightness" -> {
                 if (acc != null) {
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-                    delay(900L)
-                    val goal = when (step.target) {
-                        "max" -> "Find the Brightness slider in Quick Settings and tap or swipe on its far right end to set maximum brightness"
-                        "down" -> "Find the Brightness slider in Quick Settings and tap on its left side to lower brightness"
-                        else -> "Find the Brightness slider in Quick Settings and tap on its right side to increase brightness"
+                    delay(1000L)
+                    withContext(Dispatchers.Main) {
+                        acc.adjustBrightnessBySwipe(step.target)
                     }
-                    withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 5)
-                    }
+                    delay(500L)
+                    acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 }
                 ExecutionOutcome("brightness_${step.target}")
             }
