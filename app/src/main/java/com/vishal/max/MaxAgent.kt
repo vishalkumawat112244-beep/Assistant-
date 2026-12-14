@@ -36,7 +36,7 @@ class MaxAgent(
 
     var setOverlayPassThrough: ((Boolean) -> Unit)? = null
 
-    fun run(goal: String, maxSteps: Int = 14): AgentResult {
+    fun run(goal: String, maxSteps: Int = 12): AgentResult {
         val history = mutableListOf<String>()
 
         for (step in 1..maxSteps) {
@@ -52,7 +52,7 @@ class MaxAgent(
 
             val action = cmd.optString("action", "").lowercase().trim()
             val reason = cmd.optString("reason", "")
-            history.add("Step $step: $action ($reason)")
+            history.add("S$step:$action")
 
             when (action) {
                 "done" -> return AgentResult(true, reason.ifEmpty { "Kaam poora ho gaya" })
@@ -68,14 +68,14 @@ class MaxAgent(
                         val y = cmd.optDouble("y", -1.0).toFloat()
                         if (x > 0f && y > 0f) performTap(x, y)
                     }
-                    Thread.sleep(1000L)
+                    Thread.sleep(950L)
                 }
 
                 "tap" -> {
                     val x = cmd.optDouble("x", -1.0).toFloat()
                     val y = cmd.optDouble("y", -1.0).toFloat()
                     if (x > 0f && y > 0f) performTap(x, y)
-                    Thread.sleep(1000L)
+                    Thread.sleep(950L)
                 }
 
                 "type" -> {
@@ -86,40 +86,30 @@ class MaxAgent(
                     if (target != null) {
                         typeIntoElement(target, text)
                     }
-                    Thread.sleep(1100L)
+                    Thread.sleep(1050L)
                 }
 
                 "scroll_down" -> {
                     performSwipe(0.5f, 0.78f, 0.5f, 0.25f)
-                    Thread.sleep(900L)
+                    Thread.sleep(850L)
                 }
 
                 "scroll_up" -> {
                     performSwipe(0.5f, 0.28f, 0.5f, 0.78f)
-                    Thread.sleep(900L)
-                }
-
-                "open_notifications" -> {
-                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
-                    Thread.sleep(900L)
+                    Thread.sleep(850L)
                 }
 
                 "open_quick_settings" -> {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-                    Thread.sleep(950L)
+                    Thread.sleep(900L)
                 }
 
                 "back" -> {
                     service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                    Thread.sleep(800L)
+                    Thread.sleep(750L)
                 }
 
-                "home" -> {
-                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                    Thread.sleep(800L)
-                }
-
-                "wait" -> Thread.sleep(1300L)
+                "wait" -> Thread.sleep(1100L)
 
                 else -> return AgentResult(false, "Unknown action: $action")
             }
@@ -157,7 +147,8 @@ class MaxAgent(
     }
 
     private fun collectNodes(node: AccessibilityNodeInfo, out: MutableList<ScreenElement>) {
-        if (out.size >= 85) return
+        // Max 42 compact elements taaki token limit kabhi cross na ho
+        if (out.size >= 42) return
         if (!node.isVisibleToUser) return
 
         val rect = Rect()
@@ -167,19 +158,18 @@ class MaxAgent(
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
         val resId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
         val label = when {
-            text.isNotEmpty() && desc.isNotEmpty() && text != desc -> "$text ($desc)"
             text.isNotEmpty() -> text
             desc.isNotEmpty() -> desc
-            resId.isNotEmpty() -> "[$resId]"
+            resId.isNotEmpty() && (node.isClickable || node.isEditable || node.isCheckable) -> "[$resId]"
             else -> ""
         }
 
         val isUseful = label.isNotEmpty() || node.isClickable || node.isEditable || node.isCheckable
-        if (isUseful && rect.width() > 6 && rect.height() > 6 && !node.isPassword) {
+        if (isUseful && rect.width() > 8 && rect.height() > 8 && !node.isPassword) {
             out.add(
                 ScreenElement(
                     index = out.size,
-                    label = label.ifEmpty { node.className?.toString()?.substringAfterLast(".") ?: "View" },
+                    label = label.ifEmpty { "icon" },
                     bounds = rect,
                     clickable = node.isClickable,
                     editable = node.isEditable,
@@ -199,14 +189,15 @@ class MaxAgent(
     private fun buildScreenDescription(elements: List<ScreenElement>): String {
         val dm = service.resources.displayMetrics
         val sb = StringBuilder()
-        sb.append("Screen: ${dm.widthPixels}x${dm.heightPixels}\n")
+        sb.append("UI(${dm.widthPixels}x${dm.heightPixels}):\n")
         for (e in elements) {
-            val flags = mutableListOf<String>()
-            if (e.clickable) flags.add("click")
-            if (e.editable) flags.add("input")
-            if (e.checkable) flags.add(if (e.checked) "ON" else "OFF")
-            val flagStr = if (flags.isEmpty()) "" else " ${flags.joinToString(",")}"
-            sb.append("#${e.index} \"${e.label.take(48)}\" (${e.bounds.centerX()},${e.bounds.centerY()})$flagStr\n")
+            val tag = when {
+                e.editable -> " [input]"
+                e.checkable -> if (e.checked) " [ON]" else " [OFF]"
+                e.clickable -> " [btn]"
+                else -> ""
+            }
+            sb.append("#${e.index} \"${e.label.take(36)}\" (${e.bounds.centerX()},${e.bounds.centerY()})$tag\n")
         }
         return sb.toString()
     }
@@ -218,32 +209,14 @@ class MaxAgent(
         step: Int,
         maxSteps: Int
     ): String {
-        val histText = if (history.isEmpty()) "None" else history.takeLast(6).joinToString(" -> ")
+        val histText = if (history.isEmpty()) "none" else history.takeLast(4).joinToString(",")
         return """
-You are an autonomous Android UI Vision Brain. Look at the live screen elements and complete the user's goal step by step.
-GOAL: $goal
-STEP: $step / $maxSteps
-HISTORY: $histText
-
-LIVE SCREEN ELEMENTS:
+Goal: $goal
+Step $step/$maxSteps | Done: $histText
 $screenText
-
-RULES:
-- Return ONLY valid JSON with one next action:
-  {"action":"click","id":5,"reason":"..."}
-  {"action":"type","id":3,"text":"exact clean query","reason":"..."}
-  {"action":"tap","x":540,"y":1200,"reason":"..."}
-  {"action":"scroll_down","reason":"..."}
-  {"action":"scroll_up","reason":"..."}
-  {"action":"open_quick_settings","reason":"..."}
-  {"action":"back","reason":"..."}
-  {"action":"wait","reason":"..."}
-  {"action":"done","reason":"..."}
-  {"action":"fail","reason":"..."}
-- When typing into a search box or chat input, pass ONLY the clean search/message text (never include 'karo', 'search', 'se', etc.).
-- After typing, check the next screen: click the matching suggestion, Search button, Send button, Install button, Directions/Start button, or toggle switch.
-- If a switch/radio button already shows ON (or checked) when turning ON, return "done".
-- Only return "done" AFTER the final goal is visibly completed on screen.
+Return ONLY JSON:
+{"action":"click","id":5,"reason":"..."} or {"action":"type","id":3,"text":"clean text","reason":"..."} or {"action":"tap","x":540,"y":1200,"reason":"..."} or {"action":"scroll_down"|"open_quick_settings"|"back"|"done"|"fail","reason":"..."}
+Rules: Type clean query without 'karo/search'. After typing, click matching item, Search, Send, Install, Directions/Start, or switch. Return "done" only when goal is visibly complete.
 """.trimIndent()
     }
 
@@ -292,7 +265,7 @@ RULES:
             val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             service.dispatchGesture(gesture, null, null)
-            Thread.sleep(120L)
+            Thread.sleep(110L)
         } finally {
             setOverlayPassThrough?.invoke(false)
         }
@@ -311,10 +284,10 @@ RULES:
                 moveTo(x1, y1)
                 lineTo(x2, y2)
             }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
             val gesture = GestureDescription.Builder().addStroke(stroke).build()
             service.dispatchGesture(gesture, null, null)
-            Thread.sleep(360L)
+            Thread.sleep(340L)
         } finally {
             setOverlayPassThrough?.invoke(false)
         }
