@@ -2,581 +2,321 @@ package com.vishal.max
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 
-data class UiEl(
-    val id: Int,
-    val node: AccessibilityNodeInfo,
-    val label: String,
-    val cx: Int,
-    val cy: Int,
-    val clickable: Boolean,
-    val checkable: Boolean,
-    val checked: Boolean,
-    val editable: Boolean
+data class AgentResult(
+    val success: Boolean,
+    val message: String
 )
 
-data class StepLog(
-    val step: Int,
-    val action: String,
-    val target: String,
-    val method: String,
-    val changed: Boolean,
-    val pkg: String,
-    val ms: Long,
-    val note: String
-) {
-    fun toJson(): JSONObject {
-        val o = JSONObject()
-        o.put("step", step)
-        o.put("action", action)
-        o.put("target", target)
-        o.put("method", method)
-        o.put("screenChanged", changed)
-        o.put("pkg", pkg)
-        o.put("ms", ms)
-        o.put("note", note)
-        return o
-    }
-}
-
-data class AgentResult(val success: Boolean, val message: String, val logs: List<StepLog>) {
-    fun logJson(): String {
-        val a = JSONArray()
-        for (l in logs) {
-            a.put(l.toJson())
-        }
-        return a.toString(2)
-    }
-}
+private data class ScreenElement(
+    val index: Int,
+    val label: String,
+    val bounds: Rect,
+    val clickable: Boolean,
+    val editable: Boolean,
+    val checkable: Boolean,
+    val checked: Boolean,
+    val node: AccessibilityNodeInfo
+)
 
 class MaxAgent(
-    private val svc: AccessibilityService,
-    private val askLlm: (String) -> String
+    private val service: AccessibilityService,
+    private val askBrainJson: (String) -> String
 ) {
 
     @Volatile
-    var stopFlag = false
+    var stopFlag: Boolean = false
 
-    var setOverlayPassThrough: (Boolean) -> Unit = { }
+    var setOverlayPassThrough: ((Boolean) -> Unit)? = null
 
-    var lastGestureError = ""
+    fun run(goal: String, maxSteps: Int = 14): AgentResult {
+        val history = mutableListOf<String>()
 
-    fun run(goal: String, maxSteps: Int): AgentResult {
-        val logs = ArrayList<StepLog>()
-        val history = ArrayList<String>()
-        val fails = HashMap<String, Int>()
-        var warn = ""
-        var sameCount = 0
-        var lastKey = ""
-        stopFlag = false
-        setOverlayPassThrough(true)
+        for (step in 1..maxSteps) {
+            if (stopFlag) return AgentResult(false, "User ne roka")
 
-        try {
-            for (step in 1..maxSteps) {
-                if (stopFlag) {
-                    return AgentResult(false, "User ne roka", logs)
-                }
-                val t0 = System.currentTimeMillis()
-                val root = appRoot()
-                if (root == null) {
-                    Thread.sleep(250)
-                    continue
-                }
-                val pkg = root.packageName?.toString() ?: ""
-                val els = collect(root)
-                val before = signature(pkg, els)
+            val elements = dumpScreenElements()
+            val screenText = buildScreenDescription(elements)
 
-                val reply = askLlm(buildPrompt(goal, els, pkg, history, warn))
-                warn = ""
-                val cmd = parse(reply)
-                if (cmd == null) {
-                    history.add("step " + step + ": sirf JSON do")
-                    logs.add(StepLog(step, "parse", "", "", false, pkg, System.currentTimeMillis() - t0, "bad_json"))
-                    continue
-                }
+            val prompt = buildPrompt(goal, screenText, history, step, maxSteps)
+            val rawReply = askBrainJson(prompt)
+            val cmd = parseJsonSafe(rawReply)
+                ?: return AgentResult(false, "Brain reply samajh nahi aaya")
 
-                val action = cmd.optString("action")
-                val id = cmd.optInt("id", -1)
-                val text = cmd.optString("text")
-                val reason = cmd.optString("reason")
+            val action = cmd.optString("action", "").lowercase().trim()
+            val reason = cmd.optString("reason", "")
+            history.add("Step $step: $action ($reason)")
 
-                if (action == "done") {
-                    logs.add(StepLog(step, action, "", "", true, pkg, System.currentTimeMillis() - t0, reason))
-                    return AgentResult(true, reason, logs)
-                }
-                if (action == "fail" || action == "confirm") {
-                    logs.add(StepLog(step, action, "", "", false, pkg, System.currentTimeMillis() - t0, reason))
-                    return AgentResult(false, action + ": " + reason, logs)
-                }
+            when (action) {
+                "done" -> return AgentResult(true, reason.ifEmpty { "Kaam poora ho gaya" })
+                "fail" -> return AgentResult(false, reason.ifEmpty { "Kaam nahi ho paya" })
 
-                val el = if (id >= 0 && id < els.size) els[id] else null
-                val key = action + ":" + id + ":" + text + ":" + before
-                val tries = fails[key] ?: 0
-                var method = ""
-                var target = ""
-                var skip = false
-
-                if (tries >= 2) {
-                    method = "skipped_repeated_fail"
-                    skip = true
-                    warn = "Ye kadam 2 baar fail hua. Dusra element ya tarika chuno."
-                } else if (action == "click") {
-                    if (el == null) {
-                        method = "no_such_id"
-                        skip = true
-                        warn = "Ye id screen par nahi hai."
+                "click" -> {
+                    val id = cmd.optInt("id", -1)
+                    val target = elements.firstOrNull { it.index == id }
+                    if (target != null) {
+                        clickElement(target)
                     } else {
-                        target = el.label
-                        if (tries == 0) {
-                            method = "node_click"
-                            if (!clickNodeOrParent(el.node)) {
-                                method = "node_click_failed_then_tap"
-                                tapAt(el.cx, el.cy)
-                            }
-                        } else {
-                            method = "gesture_tap"
-                            tapAt(el.cx, el.cy)
-                        }
+                        val x = cmd.optDouble("x", -1.0).toFloat()
+                        val y = cmd.optDouble("y", -1.0).toFloat()
+                        if (x > 0f && y > 0f) performTap(x, y)
                     }
-                } else if (action == "toggle") {
-                    target = text
-                    method = setToggle(text, cmd.optString("state") == "on")
-                } else if (action == "type") {
-                    var node: AccessibilityNodeInfo? = null
-                    if (el != null && el.editable) {
-                        node = el.node
-                    } else {
-                        for (e in els) {
-                            if (e.editable) {
-                                node = e.node
-                                break
-                            }
-                        }
-                    }
-                    if (node != null) {
-                        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                        val b = Bundle()
-                        b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-                        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
-                        method = if (ok) "set_text" else "set_text_failed"
-                        target = text
-                    } else {
-                        method = "no_input_field"
-                        skip = true
-                        warn = "Pehle search box/icon par click karo taaki input field khule."
-                    }
-                } else if (action == "enter") {
-                    val f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    if (f != null && Build.VERSION.SDK_INT >= 30) {
-                        val ok = f.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                        method = if (ok) "ime_enter" else "ime_enter_failed"
-                    } else {
-                        method = "enter_not_possible"
-                        skip = true
-                        warn = "Enter nahi ho paya, list mein dikh rahe search result par click karo."
-                    }
-                } else if (action == "scroll_down" || action == "scroll_up") {
-                    val sc = findScrollable(root)
-                    if (sc != null) {
-                        val act = if (action == "scroll_down") {
-                            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                        } else {
-                            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-                        }
-                        method = if (sc.performAction(act)) "scroll_ok" else "scroll_failed"
-                    } else {
-                        method = "nothing_scrollable"
-                        skip = true
-                    }
-                } else if (action == "global") {
-                    target = text
-                    method = if (doGlobal(text)) "global_ok" else "global_failed"
-                } else if (action == "open_app") {
-                    target = cmd.optString("app")
-                    method = if (openApp(target)) "launched" else "app_not_found"
-                } else if (action == "wait") {
-                    Thread.sleep(450)
-                    method = "waited"
-                } else {
-                    method = "unknown_action"
-                    skip = true
-                    warn = "Galat action: " + action
+                    Thread.sleep(1000L)
                 }
 
-                // Fast verification: max 1100ms wait, 150ms polling
-                var changed = false
-                if (!skip) {
-                    val after = waitChangeFast(before)
-                    changed = after != before
-                }
-                if (!changed) {
-                    fails[key] = tries + 1
+                "tap" -> {
+                    val x = cmd.optDouble("x", -1.0).toFloat()
+                    val y = cmd.optDouble("y", -1.0).toFloat()
+                    if (x > 0f && y > 0f) performTap(x, y)
+                    Thread.sleep(1000L)
                 }
 
-                val note = if (changed) "screen_badli" else "screen_NAHI_badli"
-                logs.add(StepLog(step, action, target, method, changed, pkg, System.currentTimeMillis() - t0, note))
-                history.add("step " + step + ": " + action + " '" + target + "' via " + method + " -> " + note)
+                "type" -> {
+                    val id = cmd.optInt("id", -1)
+                    val text = cmd.optString("text", "")
+                    val target = elements.firstOrNull { it.index == id }
+                        ?: elements.firstOrNull { it.editable }
+                    if (target != null) {
+                        typeIntoElement(target, text)
+                    }
+                    Thread.sleep(1100L)
+                }
 
-                if (key == lastKey) {
-                    sameCount += 1
-                } else {
-                    sameCount = 0
+                "scroll_down" -> {
+                    performSwipe(0.5f, 0.78f, 0.5f, 0.25f)
+                    Thread.sleep(900L)
                 }
-                lastKey = key
-                if (sameCount >= 2) {
-                    warn += " Wahi kadam mat dohrao."
+
+                "scroll_up" -> {
+                    performSwipe(0.5f, 0.28f, 0.5f, 0.78f)
+                    Thread.sleep(900L)
                 }
-                if (sameCount >= 4) {
-                    return AgentResult(false, "Loop mein atak gaya", logs)
+
+                "open_notifications" -> {
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+                    Thread.sleep(900L)
                 }
+
+                "open_quick_settings" -> {
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+                    Thread.sleep(950L)
+                }
+
+                "back" -> {
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    Thread.sleep(800L)
+                }
+
+                "home" -> {
+                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                    Thread.sleep(800L)
+                }
+
+                "wait" -> Thread.sleep(1300L)
+
+                else -> return AgentResult(false, "Unknown action: $action")
             }
-            return AgentResult(false, "Kadam seema khatam (" + maxSteps + ")", logs)
-        } finally {
-            setOverlayPassThrough(false)
+        }
+
+        return AgentResult(false, "Kadam seema khatam ($maxSteps)")
+    }
+
+    private fun dumpScreenElements(): List<ScreenElement> {
+        val out = mutableListOf<ScreenElement>()
+        val roots = getRelevantRoots()
+        for (r in roots) {
+            collectNodes(r, out)
+        }
+        return out
+    }
+
+    private fun getRelevantRoots(): List<AccessibilityNodeInfo> {
+        val list = mutableListOf<AccessibilityNodeInfo>()
+        val myPkg = service.packageName
+        for (w in service.windows) {
+            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION &&
+                w.type != AccessibilityWindowInfo.TYPE_SYSTEM
+            ) continue
+            val r = w.root ?: continue
+            if (r.packageName?.toString() == myPkg) continue
+            list.add(r)
+        }
+        if (list.isEmpty()) {
+            service.rootInActiveWindow?.let {
+                if (it.packageName?.toString() != myPkg) list.add(it)
+            }
+        }
+        return list
+    }
+
+    private fun collectNodes(node: AccessibilityNodeInfo, out: MutableList<ScreenElement>) {
+        if (out.size >= 85) return
+        if (!node.isVisibleToUser) return
+
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val resId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+        val label = when {
+            text.isNotEmpty() && desc.isNotEmpty() && text != desc -> "$text ($desc)"
+            text.isNotEmpty() -> text
+            desc.isNotEmpty() -> desc
+            resId.isNotEmpty() -> "[$resId]"
+            else -> ""
+        }
+
+        val isUseful = label.isNotEmpty() || node.isClickable || node.isEditable || node.isCheckable
+        if (isUseful && rect.width() > 6 && rect.height() > 6 && !node.isPassword) {
+            out.add(
+                ScreenElement(
+                    index = out.size,
+                    label = label.ifEmpty { node.className?.toString()?.substringAfterLast(".") ?: "View" },
+                    bounds = rect,
+                    clickable = node.isClickable,
+                    editable = node.isEditable,
+                    checkable = node.isCheckable,
+                    checked = node.isChecked,
+                    node = node
+                )
+            )
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectNodes(child, out)
         }
     }
 
-    private fun buildPrompt(goal: String, els: List<UiEl>, pkg: String, history: List<String>, warn: String): String {
-        val dm = svc.resources.displayMetrics
-        val h = dm.heightPixels
+    private fun buildScreenDescription(elements: List<ScreenElement>): String {
+        val dm = service.resources.displayMetrics
         val sb = StringBuilder()
-        sb.append("Tum fast Android agent ho. Goal: ").append(goal).append("\n")
-        sb.append("ActiveApp: ").append(pkg).append("\n")
-        sb.append("Elements (id | zone | label | flags):\n")
-        for (e in els) {
-            val zone = when {
-                e.cy < h * 0.16 -> "top"
-                e.cy > h * 0.87 -> "bottom"
-                else -> "mid"
-            }
-            sb.append(e.id).append(" | ").append(zone).append(" | ").append(e.label).append(" | ")
-            if (e.clickable) sb.append("click ")
-            if (e.checkable) sb.append(if (e.checked) "switch:ON " else "switch:OFF ")
-            if (e.editable) sb.append("input ")
-            sb.append("\n")
+        sb.append("Screen: ${dm.widthPixels}x${dm.heightPixels}\n")
+        for (e in elements) {
+            val flags = mutableListOf<String>()
+            if (e.clickable) flags.add("click")
+            if (e.editable) flags.add("input")
+            if (e.checkable) flags.add(if (e.checked) "ON" else "OFF")
+            val flagStr = if (flags.isEmpty()) "" else " ${flags.joinToString(",")}"
+            sb.append("#${e.index} \"${e.label.take(48)}\" (${e.bounds.centerX()},${e.bounds.centerY()})$flagStr\n")
         }
-        sb.append("History:\n")
-        for (item in history.takeLast(5)) {
-            sb.append(item).append("\n")
-        }
-        if (warn.isNotEmpty()) {
-            sb.append("CHETAVNI: ").append(warn).append("\n")
-        }
-        sb.append("Rules:\n")
-        sb.append("- Agar goal ke liye app abhi khuli nahi hai to pehle open_app chalao.\n")
-        sb.append("- Search ke baad top/mid list mein aaye result par click karo, bottom-right user profile tab ya 'Your story' par kabhi click mat karo.\n")
-        sb.append("- Sirf valid JSON do: {\"action\":\"click|type|enter|scroll_down|scroll_up|toggle|global|open_app|wait|done|fail|confirm\",\"id\":number,\"text\":\"...\",\"state\":\"on|off\",\"app\":\"...\",\"reason\":\"...\"}\n")
-        sb.append("- Payment, order ya message bhejne se pehle confirm do. Goal poora hote hi done do.")
         return sb.toString()
     }
 
-    private fun parse(s: String): JSONObject? {
-        val a = s.indexOf('{')
-        val b = s.lastIndexOf('}')
-        if (a < 0 || b <= a) return null
+    private fun buildPrompt(
+        goal: String,
+        screenText: String,
+        history: List<String>,
+        step: Int,
+        maxSteps: Int
+    ): String {
+        val histText = if (history.isEmpty()) "None" else history.takeLast(6).joinToString(" -> ")
+        return """
+You are an autonomous Android UI Vision Brain. Look at the live screen elements and complete the user's goal step by step.
+GOAL: $goal
+STEP: $step / $maxSteps
+HISTORY: $histText
+
+LIVE SCREEN ELEMENTS:
+$screenText
+
+RULES:
+- Return ONLY valid JSON with one next action:
+  {"action":"click","id":5,"reason":"..."}
+  {"action":"type","id":3,"text":"exact clean query","reason":"..."}
+  {"action":"tap","x":540,"y":1200,"reason":"..."}
+  {"action":"scroll_down","reason":"..."}
+  {"action":"scroll_up","reason":"..."}
+  {"action":"open_quick_settings","reason":"..."}
+  {"action":"back","reason":"..."}
+  {"action":"wait","reason":"..."}
+  {"action":"done","reason":"..."}
+  {"action":"fail","reason":"..."}
+- When typing into a search box or chat input, pass ONLY the clean search/message text (never include 'karo', 'search', 'se', etc.).
+- After typing, check the next screen: click the matching suggestion, Search button, Send button, Install button, Directions/Start button, or toggle switch.
+- If a switch/radio button already shows ON (or checked) when turning ON, return "done".
+- Only return "done" AFTER the final goal is visibly completed on screen.
+""".trimIndent()
+    }
+
+    private fun parseJsonSafe(raw: String): JSONObject? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
         return try {
-            JSONObject(s.substring(a, b + 1))
+            JSONObject(raw.substring(start, end + 1))
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun appRoot(): AccessibilityNodeInfo? {
-        var best: AccessibilityNodeInfo? = null
-        for (w in svc.windows) {
-            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-            val r = w.root ?: continue
-            if (r.packageName != null && r.packageName.toString() == svc.packageName) continue
-            if (w.isActive) return r
-            if (best == null) best = r
-        }
-        return best ?: svc.rootInActiveWindow
-    }
-
-    private fun collect(root: AccessibilityNodeInfo): List<UiEl> {
-        val out = ArrayList<UiEl>()
-        walk(root, out)
-        return out
-    }
-
-    private fun walk(n: AccessibilityNodeInfo, out: MutableList<UiEl>) {
-        if (out.size >= 55) return
-        if (n.isVisibleToUser && !n.isPassword) {
-            val r = Rect()
-            n.getBoundsInScreen(r)
-            var label = ""
-            val t = n.text
-            val d = n.contentDescription
-            if (t != null) {
-                label = t.toString()
-            } else if (d != null) {
-                label = d.toString()
-            }
-            val actionable = n.isClickable || n.isCheckable || n.isEditable
-            if ((actionable || label.isNotEmpty()) && r.width() > 0 && r.height() > 0) {
-                out.add(
-                    UiEl(
-                        out.size,
-                        n,
-                        label.take(40),
-                        r.centerX(),
-                        r.centerY(),
-                        n.isClickable,
-                        n.isCheckable,
-                        n.isChecked,
-                        n.isEditable
-                    )
-                )
-            }
-        }
-        for (i in 0 until n.childCount) {
-            val c = n.getChild(i)
-            if (c != null) walk(c, out)
-        }
-    }
-
-    private fun flatten(n: AccessibilityNodeInfo, out: MutableList<AccessibilityNodeInfo>) {
-        out.add(n)
-        for (i in 0 until n.childCount) {
-            val c = n.getChild(i)
-            if (c != null) flatten(c, out)
-        }
-    }
-
-    private fun findScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val all = ArrayList<AccessibilityNodeInfo>()
-        flatten(root, all)
-        for (n in all) {
-            if (n.isScrollable && n.isVisibleToUser) return n
-        }
-        return null
-    }
-
-    private fun signature(pkg: String, els: List<UiEl>): Int {
-        val sb = StringBuilder(pkg)
-        for (e in els) {
-            sb.append(e.label).append(e.checked).append(e.cx / 25).append(e.cy / 25)
-        }
-        return sb.toString().hashCode()
-    }
-
-    private fun waitChangeFast(before: Int): Int {
-        var sig = before
-        var waited = 0
-        while (waited < 1100) {
-            Thread.sleep(150)
-            waited += 150
-            val r = appRoot()
-            if (r != null) {
-                val p = r.packageName?.toString() ?: ""
-                sig = signature(p, collect(r))
-                if (sig != before) {
-                    Thread.sleep(150)
-                    val r2 = appRoot()
-                    if (r2 != null) {
-                        val p2 = r2.packageName?.toString() ?: ""
-                        sig = signature(p2, collect(r2))
-                    }
-                    return sig
-                }
-            }
-        }
-        return sig
-    }
-
-    private fun clickNodeOrParent(n: AccessibilityNodeInfo): Boolean {
-        var cur: AccessibilityNodeInfo? = n
-        var depth = 0
-        while (cur != null && depth < 5) {
-            if (cur.isClickable && cur.isEnabled) {
-                return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    private fun clickElement(el: ScreenElement) {
+        var cur: AccessibilityNodeInfo? = el.node
+        while (cur != null) {
+            if (cur.isClickable) {
+                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
             }
             cur = cur.parent
-            depth += 1
         }
-        return false
+        performTap(el.bounds.centerX().toFloat(), el.bounds.centerY().toFloat())
     }
 
-    private fun gesture(p: Path, ms: Long): Boolean {
-        lastGestureError = ""
-        val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(p, 0L, ms))
-            .build()
-        val latch = CountDownLatch(1)
-        var ok = false
-        val cb = object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                ok = true
-                latch.countDown()
-            }
+    private fun typeIntoElement(el: ScreenElement, text: String) {
+        el.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        el.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        el.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
 
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                ok = false
-                lastGestureError = "cancelled"
-                latch.countDown()
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                el.node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } catch (_: Exception) {
             }
         }
-        val accepted = svc.dispatchGesture(g, cb, null)
-        if (!accepted) {
-            lastGestureError = "dispatch_rejected"
-            return false
-        }
-        val finished = latch.await(2, TimeUnit.SECONDS)
-        if (!finished) {
-            lastGestureError = "timeout"
-        }
-        return ok
     }
 
-    fun tapAt(x: Int, y: Int): Boolean {
-        val p = Path()
-        p.moveTo(x.toFloat(), y.toFloat())
-        return gesture(p, 60L)
+    private fun performTap(x: Float, y: Float) {
+        setOverlayPassThrough?.invoke(true)
+        try {
+            val path = Path().apply { moveTo(x, y) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            service.dispatchGesture(gesture, null, null)
+            Thread.sleep(120L)
+        } finally {
+            setOverlayPassThrough?.invoke(false)
+        }
     }
 
-    private fun doGlobal(name: String): Boolean {
-        val code = when (name) {
-            "back" -> AccessibilityService.GLOBAL_ACTION_BACK
-            "home" -> AccessibilityService.GLOBAL_ACTION_HOME
-            "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
-            "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
-            "quick_settings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
-            "split" -> AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
-            else -> -1
-        }
-        if (code < 0) return false
-        return svc.performGlobalAction(code)
-    }
+    private fun performSwipe(x1Ratio: Float, y1Ratio: Float, x2Ratio: Float, y2Ratio: Float) {
+        val dm = service.resources.displayMetrics
+        val x1 = dm.widthPixels * x1Ratio
+        val y1 = dm.heightPixels * y1Ratio
+        val x2 = dm.widthPixels * x2Ratio
+        val y2 = dm.heightPixels * y2Ratio
 
-    private fun openApp(name: String): Boolean {
-        val q = name.lowercase().replace(" ", "").trim()
-        if (q.isEmpty()) return false
-        val pm = svc.packageManager
-        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val list = pm.queryIntentActivities(i, 0)
-
-        var bestPkg: String? = null
-        var bestScore = 0
-
-        for (ri in list) {
-            val rawLabel = ri.loadLabel(pm).toString()
-            val label = rawLabel.lowercase().replace(" ", "").trim()
-            val pkg = ri.activityInfo.packageName
-            if (label == q || label.contains(q) || q.contains(label)) {
-                bestPkg = pkg
-                break
+        setOverlayPassThrough?.invoke(true)
+        try {
+            val path = Path().apply {
+                moveTo(x1, y1)
+                lineTo(x2, y2)
             }
-            val score = commonPrefixAndChars(q, label)
-            if (score > bestScore && score >= 4) {
-                bestScore = score
-                bestPkg = pkg
-            }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 320L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            service.dispatchGesture(gesture, null, null)
+            Thread.sleep(360L)
+        } finally {
+            setOverlayPassThrough?.invoke(false)
         }
-
-        if (bestPkg != null) {
-            val launch = pm.getLaunchIntentForPackage(bestPkg)
-            if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                svc.startActivity(launch)
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun commonPrefixAndChars(a: String, b: String): Int {
-        var matches = 0
-        val used = BooleanArray(b.length)
-        for (ch in a) {
-            for (j in b.indices) {
-                if (!used[j] && b[j] == ch) {
-                    used[j] = true
-                    matches++
-                    break
-                }
-            }
-        }
-        return if (matches * 100 / maxOf(a.length, b.length) >= 65) matches else 0
-    }
-
-    private fun isSwitch(n: AccessibilityNodeInfo): Boolean {
-        if (n.isCheckable) return true
-        val cn = n.className
-        return cn != null && cn.toString().contains("Switch", true)
-    }
-
-    private fun findToggle(root: AccessibilityNodeInfo, label: String): AccessibilityNodeInfo? {
-        val all = ArrayList<AccessibilityNodeInfo>()
-        flatten(root, all)
-        val labels = ArrayList<Rect>()
-        val switches = ArrayList<AccessibilityNodeInfo>()
-        for (n in all) {
-            val t = n.text
-            if (t != null && t.toString().equals(label, true)) {
-                val r = Rect()
-                n.getBoundsInScreen(r)
-                labels.add(r)
-            }
-            if (isSwitch(n) && n.isVisibleToUser) {
-                switches.add(n)
-            }
-        }
-        var best: AccessibilityNodeInfo? = null
-        var bestDist = 220
-        for (lr in labels) {
-            for (s in switches) {
-                val sr = Rect()
-                s.getBoundsInScreen(sr)
-                val dy = abs(sr.centerY() - lr.centerY())
-                if (dy < bestDist && sr.centerX() > lr.centerX()) {
-                    bestDist = dy
-                    best = s
-                }
-            }
-        }
-        return best
-    }
-
-    private fun setToggle(label: String, wantOn: Boolean): String {
-        val r0 = appRoot() ?: return "no_root"
-        val s0 = findToggle(r0, label) ?: return "toggle_not_found"
-        if (s0.isChecked == wantOn) {
-            return if (wantOn) "already_on" else "already_off"
-        }
-
-        clickNodeOrParent(s0)
-        Thread.sleep(450)
-        val r1 = appRoot()
-        if (r1 != null) {
-            val s1 = findToggle(r1, label)
-            if (s1 != null && s1.isChecked == wantOn) {
-                return "ok_node_click"
-            }
-        }
-
-        val rect = Rect()
-        s0.getBoundsInScreen(rect)
-        tapAt(rect.centerX(), rect.centerY())
-        Thread.sleep(450)
-        val r2 = appRoot()
-        if (r2 != null) {
-            val s2 = findToggle(r2, label)
-            if (s2 != null && s2.isChecked == wantOn) {
-                return "ok_gesture_tap"
-            }
-        }
-        return "toggle_failed (gestureError=" + lastGestureError + ")"
     }
 }
