@@ -11,6 +11,7 @@ import android.provider.ContactsContract
 import android.provider.Settings
 import android.telecom.TelecomManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 data class ExecutionOutcome(
@@ -30,12 +31,16 @@ class MaxActionExecutor(private val context: Context) {
         val logs = mutableListOf<String>()
         var spokenOverride: String? = null
 
-        for (step in steps) {
+        for ((idx, step) in steps.withIndex()) {
             if (step.action == "chat" || step.action == "silent") continue
             val out = executeSingleStep(step, brain)
             logs.add(out.actionLog)
             if (!out.spokenOverride.isNullOrBlank()) {
                 spokenOverride = out.spokenOverride
+            }
+            // Agar agla step hai toh naye app ko khulne ke liye sirf 650ms dein
+            if (idx < steps.size - 1) {
+                delay(650L)
             }
         }
 
@@ -53,11 +58,47 @@ class MaxActionExecutor(private val context: Context) {
                     ExecutionOutcome("${step.target} khola")
                 } else if (acc != null) {
                     val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle("Open app '${step.target}' from home screen or app drawer", brain, 6)
+                        acc.executeSingle("Open app '${step.target}'", brain, 4)
                     }
-                    ExecutionOutcome("${step.target} nahi mila -> ${res.message}")
+                    ExecutionOutcome("${step.target} -> ${res.message}")
                 } else {
                     ExecutionOutcome("${step.target} nahi mila")
+                }
+            }
+
+            // Seedha Play Store search page khol kar Install dabata hai (bina search box type kiye!)
+            "playstore_install" -> {
+                val appQuery = step.target.trim()
+                val marketIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("market://search?q=${Uri.encode(appQuery)}&c=apps")
+                ).apply {
+                    setPackage("com.android.vending")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(marketIntent)
+                } catch (_: Exception) {
+                    val webIntent = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://play.google.com/store/search?q=${Uri.encode(appQuery)}&c=apps")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(webIntent)
+                }
+                if (acc != null) {
+                    delay(900L)
+                    val res = withContext(Dispatchers.IO) {
+                        acc.executeSingle(
+                            "Click on '$appQuery' or click the 'Install' button directly on Play Store",
+                            brain,
+                            4
+                        )
+                    }
+                    ExecutionOutcome("playstore_install($appQuery): ${res.message}")
+                } else {
+                    ExecutionOutcome("playstore_opened($appQuery)")
                 }
             }
 
@@ -65,11 +106,12 @@ class MaxActionExecutor(private val context: Context) {
                 val parts = step.target.split("|").map { it.trim() }.filter { it.isNotEmpty() }
                 if (parts.size >= 2 && acc != null) {
                     openInstalledApp(parts[0])
+                    delay(600L)
                     val res = withContext(Dispatchers.IO) {
                         acc.executeSingle(
                             "Enable split screen and open '${parts[1]}' alongside '${parts[0]}'",
                             brain,
-                            8
+                            5
                         )
                     }
                     ExecutionOutcome("split_screen: ${res.message}")
@@ -83,7 +125,7 @@ class MaxActionExecutor(private val context: Context) {
                     return ExecutionOutcome("Accessibility band hai")
                 }
                 val res = withContext(Dispatchers.IO) {
-                    acc.executeSingle(step.target, brain, 12)
+                    acc.executeSingle(step.target, brain, 6)
                 }
                 ExecutionOutcome(res.message)
             }
@@ -109,11 +151,12 @@ class MaxActionExecutor(private val context: Context) {
                     context.startActivity(webIntent)
                 }
                 if (acc != null) {
+                    delay(900L)
                     withContext(Dispatchers.IO) {
                         acc.executeSingle(
-                            "YouTube search results mein '$query' ka pehla asli video play karo (ad skip karo)",
+                            "Click on the first video result for '$query' (skip ad if needed)",
                             brain,
-                            6
+                            4
                         )
                     }
                 }
@@ -153,8 +196,9 @@ class MaxActionExecutor(private val context: Context) {
                     }
                     context.startActivity(waIntent)
                     if (acc != null && msg.isNotBlank()) {
+                        delay(700L)
                         withContext(Dispatchers.IO) {
-                            acc.executeSingle("Click Send button in WhatsApp chat", brain, 4)
+                            acc.executeSingle("Click Send button in WhatsApp chat", brain, 3)
                         }
                     }
                     ExecutionOutcome("whatsapp_sent: ${step.target}")
@@ -163,7 +207,7 @@ class MaxActionExecutor(private val context: Context) {
                         acc.executeSingle(
                             "Open WhatsApp, search '${step.target}', type '${step.extra}' and click Send",
                             brain,
-                            10
+                            6
                         )
                     }
                     ExecutionOutcome("whatsapp_agent: ${res.message}")
@@ -196,7 +240,7 @@ class MaxActionExecutor(private val context: Context) {
                         else -> "Open Quick Settings or Display Settings and increase Brightness"
                     }
                     withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 5)
+                        acc.executeSingle(goal, brain, 4)
                     }
                 }
                 ExecutionOutcome("brightness_${step.target}")
@@ -210,7 +254,7 @@ class MaxActionExecutor(private val context: Context) {
                         "Open Quick Settings or Display Settings and turn Dark Mode OFF"
                     }
                     withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 5)
+                        acc.executeSingle(goal, brain, 4)
                     }
                 }
                 ExecutionOutcome("dark_mode_${step.target}")
@@ -260,7 +304,7 @@ class MaxActionExecutor(private val context: Context) {
                             if (wantOn) "Open Quick Settings or Wi-Fi settings and turn Wi-Fi ON"
                             else "Open Quick Settings or Wi-Fi settings and turn Wi-Fi OFF",
                             brain,
-                            5
+                            4
                         )
                     }
                 } else {
@@ -280,7 +324,7 @@ class MaxActionExecutor(private val context: Context) {
                             if (wantOn) "Open Quick Settings or Bluetooth settings and turn Bluetooth ON"
                             else "Open Quick Settings or Bluetooth settings and turn Bluetooth OFF",
                             brain,
-                            5
+                            4
                         )
                     }
                 } else {
@@ -300,7 +344,7 @@ class MaxActionExecutor(private val context: Context) {
                             if (wantOn) "Open Quick Settings and turn Mobile Data ON"
                             else "Open Quick Settings and turn Mobile Data OFF",
                             brain,
-                            5
+                            4
                         )
                     }
                 } else {
