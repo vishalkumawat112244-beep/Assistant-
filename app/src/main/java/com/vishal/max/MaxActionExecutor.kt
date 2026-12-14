@@ -233,11 +233,11 @@ class MaxActionExecutor(private val context: Context) {
 
             "read_screen" -> {
                 if (acc == null) {
-                    ExecutionOutcome("Accessibility band hai", "बॉस, पहले होम स्क्रीन से एक्सेसिबिलिटी परमिशन ऑन करें।")
+                    ExecutionOutcome("Accessibility band hai", "बॉस, पहले होम स्क्रीन से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
                 } else {
                     val rawText = acc.readVisibleScreenText()
                     if (rawText.isBlank()) {
-                        ExecutionOutcome("screen_empty", "बॉस, अभी स्क्रीन पर कोई टेक्स्ट नहीं दिख रहा है।")
+                        ExecutionOutcome("screen_empty", "अभी स्क्रीन पर कोई टेक्स्ट नहीं दिख रहा है।")
                     } else {
                         val summary = withContext(Dispatchers.IO) {
                             brain.summarizeScreenTextInHindi(rawText)
@@ -312,41 +312,31 @@ class MaxActionExecutor(private val context: Context) {
             }
 
             "wifi" -> {
+                val wantOn = step.target == "on"
+                val panelIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(panelIntent)
                 if (acc != null) {
-                    val wantOn = step.target == "on"
-                    withContext(Dispatchers.IO) {
-                        acc.executeSingle(
-                            if (wantOn) "Open Quick Settings or Wi-Fi settings and turn Wi-Fi ON"
-                            else "Open Quick Settings or Wi--Fi settings and turn Wi-Fi OFF",
-                            brain,
-                            4
-                        )
+                    delay(900L)
+                    withContext(Dispatchers.Main) {
+                        acc.toggleFirstSwitchOnScreen(wantOn)
                     }
-                } else {
-                    val panelIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(panelIntent)
                 }
                 ExecutionOutcome("wifi_${step.target}")
             }
 
             "bluetooth" -> {
+                val wantOn = step.target == "on"
+                val btIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(btIntent)
                 if (acc != null) {
-                    val wantOn = step.target == "on"
-                    withContext(Dispatchers.IO) {
-                        acc.executeSingle(
-                            if (wantOn) "Open Quick Settings or Bluetooth settings and turn Bluetooth ON"
-                            else "Open Quick Settings or Bluetooth settings and turn Bluetooth OFF",
-                            brain,
-                            4
-                        )
+                    delay(900L)
+                    withContext(Dispatchers.Main) {
+                        acc.toggleFirstSwitchOnScreen(wantOn)
                     }
-                } else {
-                    val btIntent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(btIntent)
                 }
                 ExecutionOutcome("bluetooth_${step.target}")
             }
