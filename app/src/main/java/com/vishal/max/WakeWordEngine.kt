@@ -41,7 +41,7 @@ class WakeWordEngine(
             resumeWakeWord()
             return
         }
-        MaxService.lastDebugStatus.value = "Vosk model check ho raha hai..."
+        MaxService.lastDebugStatus.value = "Vosk model load ho raha hai..."
         Thread {
             try {
                 val modelDir = prepareOrDownloadVoskModel()
@@ -178,8 +178,8 @@ class WakeWordEngine(
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            // Chhota buffer (2048) taaki partial result bina delay ke 100ms mein mile
-            val bufSize = maxOf(minBuf, 2048)
+            // Ultra-low latency buffer taaki "Hey Siri" bolte hi turant trigger ho
+            val bufSize = maxOf(minBuf, 1024)
 
             while (shouldListenWake) {
                 var recorder: AudioRecord? = null
@@ -194,13 +194,15 @@ class WakeWordEngine(
                     )
                     if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                         recorder.release()
-                        Thread.sleep(300L)
+                        Thread.sleep(250L)
                         continue
                     }
 
-                    recognizer = Recognizer(m, 16000.0f)
+                    // Sirf "Hey Siri" aur uske Indian-English variants par lock (fast & 1-shot accuracy)
+                    val grammar = "[\"hey siri\", \"hey sri\", \"hey sree\", \"he siri\", \"siri\", \"sri\", \"[unk]\"]"
+                    recognizer = Recognizer(m, 16000.0f, grammar)
                     recorder.startRecording()
-                    MaxService.lastDebugStatus.value = "Background Active: 'Hey Siri' sun raha hai"
+                    MaxService.lastDebugStatus.value = "Instant Active: 'Hey Siri' sun raha hai"
 
                     val buffer = ShortArray(bufSize / 2)
                     var resetCounter = 0
@@ -212,7 +214,7 @@ class WakeWordEngine(
                             val jsonStr = if (accepted) recognizer.result else recognizer.partialResult
                             if (isHeySiriMatched(jsonStr)) {
                                 val now = System.currentTimeMillis()
-                                if (now - lastTriggerMs > 1800L) {
+                                if (now - lastTriggerMs > 1500L) {
                                     lastTriggerMs = now
                                     shouldListenWake = false
                                     onWakeDetected()
@@ -220,18 +222,17 @@ class WakeWordEngine(
                                 }
                             }
                             resetCounter++
-                            // 450 chunks (~30s) par reset taaki bolte waqt beech mein word na kate
-                            if (resetCounter > 450) {
+                            if (resetCounter > 600) {
                                 resetCounter = 0
                                 recognizer.reset()
                             }
                         } else {
-                            Thread.sleep(30L)
+                            Thread.sleep(20L)
                         }
                     }
                 } catch (_: Exception) {
                     try {
-                        Thread.sleep(300L)
+                        Thread.sleep(250L)
                     } catch (_: InterruptedException) {
                     }
                 } finally {
@@ -259,7 +260,7 @@ class WakeWordEngine(
     fun muteWhileSpeaking() {
         shouldListenWake = false
         try {
-            wakeThread?.join(300L)
+            wakeThread?.join(250L)
         } catch (_: Exception) {
         }
         wakeThread = null
@@ -282,16 +283,10 @@ class WakeWordEngine(
                 .lowercase()
                 .trim()
             if (said.isEmpty()) return false
-            // Indian-English Vosk model ke saare phonetic variants jo "Hey Siri" bolne par bante hain
             said.contains("hey siri") ||
                 said.contains("hey sri") ||
                 said.contains("hey sree") ||
-                said.contains("hey series") ||
-                said.contains("hey city") ||
-                said.contains("hey see") ||
-                said.contains("hey she") ||
                 said.contains("he siri") ||
-                said.contains("a siri") ||
                 said.contains("siri") ||
                 said.contains("sri")
         } catch (_: Exception) {
@@ -299,7 +294,8 @@ class WakeWordEngine(
         }
     }
 
-    suspend fun recordCommandAudio(maxDurationMs: Long = 3800L): ByteArray? = withContext(Dispatchers.IO) {
+    // 6.5s max duration taaki bada command na kate, aur 750ms silence par turant stop ho
+    suspend fun recordCommandAudio(maxDurationMs: Long = 6500L): ByteArray? = withContext(Dispatchers.IO) {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
@@ -346,10 +342,10 @@ class WakeWordEngine(
                         pcmOut.write((buffer[i].toInt() shr 8) and 0xFF)
                     }
                     val now = System.currentTimeMillis()
-                    if (frameMax > 450) {
+                    if (frameMax > 430) {
                         heardSpeech = true
                         lastSpeechMs = now
-                    } else if (heardSpeech && (now - lastSpeechMs) > 550L && (now - startMs) > 950L) {
+                    } else if (heardSpeech && (now - lastSpeechMs) > 750L && (now - startMs) > 1050L) {
                         break
                     }
                 }
@@ -363,7 +359,7 @@ class WakeWordEngine(
             recorder.release()
         }
 
-        if (peakAmplitude < 260 || pcmOut.size() < 2400) {
+        if (peakAmplitude < 250 || pcmOut.size() < 2400) {
             return@withContext null
         }
         return@withContext pcmToWav(pcmOut.toByteArray(), sampleRate)
