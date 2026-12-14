@@ -33,6 +33,9 @@ class WakeWordEngine(
     @Volatile
     private var wakeThread: Thread? = null
 
+    @Volatile
+    private var muteUntilMs = 0L
+
     private var lastTriggerMs = 0L
 
     fun start() {
@@ -168,6 +171,8 @@ class WakeWordEngine(
 
     fun resumeWakeWord() {
         shouldListenWake = true
+        // Max ke bolne ke baad 1.3s tak speaker echo ko ignore karega
+        muteUntilMs = System.currentTimeMillis() + 1300L
         val m = model ?: return
         if (wakeThread?.isAlive == true) return
 
@@ -178,7 +183,6 @@ class WakeWordEngine(
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            // Ultra-low latency buffer taaki "Hey Siri" bolte hi turant trigger ho
             val bufSize = maxOf(minBuf, 1024)
 
             while (shouldListenWake) {
@@ -198,8 +202,8 @@ class WakeWordEngine(
                         continue
                     }
 
-                    // Sirf "Hey Siri" aur uske Indian-English variants par lock (fast & 1-shot accuracy)
-                    val grammar = "[\"hey siri\", \"hey sri\", \"hey sree\", \"he siri\", \"siri\", \"sri\", \"[unk]\"]"
+                    // Sirf do-shabdon wale "Hey Siri" variants par lock taaki video audio se false trigger na ho
+                    val grammar = "[\"hey siri\", \"hey sri\", \"hey sree\", \"he siri\", \"[unk]\"]"
                     recognizer = Recognizer(m, 16000.0f, grammar)
                     recorder.startRecording()
                     MaxService.lastDebugStatus.value = "Instant Active: 'Hey Siri' sun raha hai"
@@ -210,11 +214,14 @@ class WakeWordEngine(
                     while (shouldListenWake) {
                         val read = recorder.read(buffer, 0, buffer.size)
                         if (read > 0) {
+                            if (System.currentTimeMillis() < muteUntilMs) {
+                                continue
+                            }
                             val accepted = recognizer.acceptWaveForm(buffer, read)
                             val jsonStr = if (accepted) recognizer.result else recognizer.partialResult
                             if (isHeySiriMatched(jsonStr)) {
                                 val now = System.currentTimeMillis()
-                                if (now - lastTriggerMs > 1500L) {
+                                if (now - lastTriggerMs > 2200L) {
                                     lastTriggerMs = now
                                     shouldListenWake = false
                                     onWakeDetected()
@@ -286,15 +293,12 @@ class WakeWordEngine(
             said.contains("hey siri") ||
                 said.contains("hey sri") ||
                 said.contains("hey sree") ||
-                said.contains("he siri") ||
-                said.contains("siri") ||
-                said.contains("sri")
+                said.contains("he siri")
         } catch (_: Exception) {
             false
         }
     }
 
-    // 6.5s max duration taaki bada command na kate, aur 750ms silence par turant stop ho
     suspend fun recordCommandAudio(maxDurationMs: Long = 6500L): ByteArray? = withContext(Dispatchers.IO) {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
