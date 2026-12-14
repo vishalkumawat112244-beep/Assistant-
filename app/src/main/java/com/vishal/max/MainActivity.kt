@@ -56,12 +56,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -347,7 +349,7 @@ class MainActivity : ComponentActivity() {
                 )
                 Spacer(Modifier.height(6.dp))
                 Label(
-                    "Cartesia Voice (4459a9a5...): ${if (cartesiaOk) "Connected" else "MISSING!"}",
+                    "Cartesia Voice (Female Hindi): ${if (cartesiaOk) "Connected" else "MISSING!"}",
                     if (cartesiaOk) Color(0xFF2EE6A6) else Color(0xFFFF8A80),
                     14,
                     true
@@ -369,12 +371,12 @@ class MainActivity : ComponentActivity() {
     private fun FeaturesTab() {
         val commands = listOf(
             "\"Hey Siri\" -> Turant beep ke saath fast voice command",
-            "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein bolkar sunana",
-            "\"Bluetooth on karo / Wi-Fi on karo\" -> Smart toggle se seedha switch ON/OFF",
-            "\"Koi bhi nayi app open karo\" -> Installed apps list se turant open",
-            "\"Instagram aur WhatsApp split screen mein open karo\" -> Autonomous Split Screen",
-            "\"Ise mere WhatsApp par status laga do\" -> Screen dekh kar auto-scroll & status post",
-            "\"YouTube par Arijit Singh ke song play karo\" -> Ad skip karke asli video auto-play"
+            "\"Tumne khana kha liya? / Kya kar rahi ho?\" -> Pyari ladki ki awaaz mein continuous baat-cheet",
+            "\"Time kya ho raha hai / Battery kitni hai / Storage kitna hai\" -> Instant report",
+            "\"Instagram par reel chalao\" -> Seedha Instagram khol kar Reels chalana",
+            "\"YouTube par comedy video chalao\" -> Seedha search karke pehla video auto-play",
+            "\"Screen par kya likha hai padh kar batao\" -> Poori screen padh kar Hindi mein sunana",
+            "\"Bluetooth / Wi-Fi / Brightness / Dark Mode\" -> Smart system controls"
         )
         Column(
             Modifier
@@ -466,6 +468,7 @@ class MainActivity : ComponentActivity() {
         )
     }
 }
+
 class MaxService : Service() {
 
     companion object {
@@ -505,7 +508,7 @@ class MaxService : Service() {
         executor = MaxActionExecutor(this)
         wakeEngine = WakeWordEngine(this) {
             scope.launch {
-                triggerAssistant()
+                triggerAssistant(fromFollowUp = false)
             }
         }
     }
@@ -521,7 +524,7 @@ class MaxService : Service() {
                 return START_NOT_STICKY
             }
             if (ACTION_TRIGGER == intent.action) {
-                scope.launch { triggerAssistant() }
+                scope.launch { triggerAssistant(fromFollowUp = false) }
                 return START_NOT_STICKY
             }
         }
@@ -613,10 +616,9 @@ class MaxService : Service() {
         val d = resources.displayMetrics.density
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            (122f * d).toInt(),
+            (110f * d).toInt(),
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
@@ -625,6 +627,14 @@ class MaxService : Service() {
 
         val gv = EdgeGlowView(this)
         gv.isThinking = thinking
+        gv.setOnClickListener {
+            MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
+            activeJob?.cancel()
+            brain.stopSpeaking()
+            hideEdgeGlow()
+            updateNotif("Chalu hai - 'Hey Siri' boliye Boss")
+            wakeEngine.resumeWakeWord()
+        }
         try {
             wm.addView(gv, lp)
             glowView = gv
@@ -643,8 +653,8 @@ class MaxService : Service() {
         glowView = null
     }
 
-    private fun triggerAssistant() {
-        if (activeJob?.isActive == true) {
+    private fun triggerAssistant(fromFollowUp: Boolean = false) {
+        if (!fromFollowUp && activeJob?.isActive == true) {
             MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
             activeJob?.cancel()
             brain.stopSpeaking()
@@ -655,26 +665,32 @@ class MaxService : Service() {
         }
 
         wakeEngine.muteWhileSpeaking()
+        activeJob?.cancel()
 
         activeJob = scope.launch {
+            var shouldKeepTalking = false
             try {
                 showEdgeGlow(false)
-                updateNotif("Max sun raha hai... boliye Boss")
-                withContext(Dispatchers.IO) {
-                    brain.playInstantWakeBeep()
+                updateNotif(if (fromFollowUp) "Max agli baat sun rahi hai..." else "Max sun rahi hai... boliye Boss")
+                if (!fromFollowUp) {
+                    withContext(Dispatchers.IO) {
+                        brain.playInstantWakeBeep()
+                    }
                 }
 
-                val wavBytes = wakeEngine.recordCommandAudio(3800L)
+                val wavBytes = wakeEngine.recordCommandAudio(if (fromFollowUp) 4800L else 6500L)
 
                 if (wavBytes == null) {
-                    lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
-                    updateNotif("Kuchh sunai nahi diya Boss")
+                    if (!fromFollowUp) {
+                        lastDebugStatus.value = "Kuchh sunai nahi diya (Silence)"
+                        updateNotif("Kuchh sunai nahi diya Boss")
+                    }
                     return@launch
                 }
 
                 showEdgeGlow(true)
-                lastDebugStatus.value = "Max kaam kar raha hai..."
-                updateNotif("Max kaam kar raha hai...")
+                lastDebugStatus.value = "Max soch rahi hai..."
+                updateNotif("Max soch rahi hai...")
 
                 val pastContext = memory.buildPromptContext()
                 val decision = brain.thinkWithGroqAudio(wavBytes, pastContext)
@@ -702,15 +718,23 @@ class MaxService : Service() {
                 updateNotif("Max: $finalReply")
 
                 brain.speakText(finalReply)
+                shouldKeepTalking = decision.keepListening
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val err = "Error: ${e.message ?: "unknown"}"
                 lastDebugStatus.value = err
                 updateNotif(err)
             } finally {
-                withContext(Dispatchers.Main) {
-                    hideEdgeGlow()
-                    updateNotif("Chalu hai - 'Hey Siri' boliye Boss")
-                    wakeEngine.resumeWakeWord()
+                if (shouldKeepTalking) {
+                    delay(200L)
+                    triggerAssistant(fromFollowUp = true)
+                } else {
+                    withContext(Dispatchers.Main) {
+                        hideEdgeGlow()
+                        updateNotif("Chalu hai - 'Hey Siri' boliye Boss")
+                        wakeEngine.resumeWakeWord()
+                    }
                 }
             }
         }
