@@ -38,81 +38,97 @@ class MaxAgent(
 
     fun run(goal: String, maxSteps: Int = 12): AgentResult {
         val history = mutableListOf<String>()
+        // Agent ke poore run ke dauran capsule ko non-touchable rakho taaki tap se galti se 'User ne roka' na ho
+        setOverlayPassThrough?.invoke(true)
 
-        for (step in 1..maxSteps) {
-            if (stopFlag) return AgentResult(false, "User ne roka")
+        try {
+            for (step in 1..maxSteps) {
+                if (stopFlag) return AgentResult(false, "User ne roka")
 
-            val elements = dumpScreenElements()
-            val screenText = buildScreenDescription(elements)
+                var elements = dumpScreenElements()
+                // Agar app abhi load ho raha hai (screen par sirf status bar / <4 items hain), to 1.2s aur ruko
+                if (elements.size < 4) {
+                    Thread.sleep(1200L)
+                    elements = dumpScreenElements()
+                }
+                if (elements.size < 3) {
+                    Thread.sleep(1200L)
+                    elements = dumpScreenElements()
+                }
 
-            val prompt = buildPrompt(goal, screenText, history, step, maxSteps)
-            val rawReply = askBrainJson(prompt)
-            val cmd = parseJsonSafe(rawReply)
-                ?: return AgentResult(false, "Brain reply samajh nahi aaya")
+                val screenText = buildScreenDescription(elements)
 
-            val action = cmd.optString("action", "").lowercase().trim()
-            val reason = cmd.optString("reason", "")
-            history.add("S$step:$action")
+                val prompt = buildPrompt(goal, screenText, history, step, maxSteps)
+                val rawReply = askBrainJson(prompt)
+                val cmd = parseJsonSafe(rawReply)
+                    ?: return AgentResult(false, "Brain reply samajh nahi aaya")
 
-            when (action) {
-                "done" -> return AgentResult(true, reason.ifEmpty { "Kaam poora ho gaya" })
-                "fail" -> return AgentResult(false, reason.ifEmpty { "Kaam nahi ho paya" })
+                val action = cmd.optString("action", "").lowercase().trim()
+                val reason = cmd.optString("reason", "")
+                history.add("S$step:$action")
 
-                "click" -> {
-                    val id = cmd.optInt("id", -1)
-                    val target = elements.firstOrNull { it.index == id }
-                    if (target != null) {
-                        clickElement(target)
-                    } else {
+                when (action) {
+                    "done" -> return AgentResult(true, reason.ifEmpty { "Kaam poora ho gaya" })
+                    "fail" -> return AgentResult(false, reason.ifEmpty { "Kaam nahi ho paya" })
+
+                    "click" -> {
+                        val id = cmd.optInt("id", -1)
+                        val target = elements.firstOrNull { it.index == id }
+                        if (target != null) {
+                            clickElement(target)
+                        } else {
+                            val x = cmd.optDouble("x", -1.0).toFloat()
+                            val y = cmd.optDouble("y", -1.0).toFloat()
+                            if (x > 0f && y > 0f) performTap(x, y)
+                        }
+                        Thread.sleep(1100L)
+                    }
+
+                    "tap" -> {
                         val x = cmd.optDouble("x", -1.0).toFloat()
                         val y = cmd.optDouble("y", -1.0).toFloat()
                         if (x > 0f && y > 0f) performTap(x, y)
+                        Thread.sleep(1100L)
                     }
-                    Thread.sleep(950L)
-                }
 
-                "tap" -> {
-                    val x = cmd.optDouble("x", -1.0).toFloat()
-                    val y = cmd.optDouble("y", -1.0).toFloat()
-                    if (x > 0f && y > 0f) performTap(x, y)
-                    Thread.sleep(950L)
-                }
-
-                "type" -> {
-                    val id = cmd.optInt("id", -1)
-                    val text = cmd.optString("text", "")
-                    val target = elements.firstOrNull { it.index == id }
-                        ?: elements.firstOrNull { it.editable }
-                    if (target != null) {
-                        typeIntoElement(target, text)
+                    "type" -> {
+                        val id = cmd.optInt("id", -1)
+                        val text = cmd.optString("text", "")
+                        val target = elements.firstOrNull { it.index == id }
+                            ?: elements.firstOrNull { it.editable }
+                        if (target != null) {
+                            typeIntoElement(target, text)
+                        }
+                        Thread.sleep(1200L)
                     }
-                    Thread.sleep(1050L)
+
+                    "scroll_down" -> {
+                        performSwipe(0.5f, 0.78f, 0.5f, 0.25f)
+                        Thread.sleep(900L)
+                    }
+
+                    "scroll_up" -> {
+                        performSwipe(0.5f, 0.28f, 0.5f, 0.78f)
+                        Thread.sleep(900L)
+                    }
+
+                    "open_quick_settings" -> {
+                        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+                        Thread.sleep(950L)
+                    }
+
+                    "back" -> {
+                        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                        Thread.sleep(800L)
+                    }
+
+                    "wait" -> Thread.sleep(1200L)
+
+                    else -> return AgentResult(false, "Unknown action: $action")
                 }
-
-                "scroll_down" -> {
-                    performSwipe(0.5f, 0.78f, 0.5f, 0.25f)
-                    Thread.sleep(850L)
-                }
-
-                "scroll_up" -> {
-                    performSwipe(0.5f, 0.28f, 0.5f, 0.78f)
-                    Thread.sleep(850L)
-                }
-
-                "open_quick_settings" -> {
-                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-                    Thread.sleep(900L)
-                }
-
-                "back" -> {
-                    service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                    Thread.sleep(750L)
-                }
-
-                "wait" -> Thread.sleep(1100L)
-
-                else -> return AgentResult(false, "Unknown action: $action")
             }
+        } finally {
+            setOverlayPassThrough?.invoke(false)
         }
 
         return AgentResult(false, "Kadam seema khatam ($maxSteps)")
@@ -136,6 +152,9 @@ class MaxAgent(
             ) continue
             val r = w.root ?: continue
             if (r.packageName?.toString() == myPkg) continue
+            // Status bar / navigation bar ko skip karke asli app window lo
+            val pkg = r.packageName?.toString().orEmpty()
+            if (pkg == "com.android.systemui" && w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
             list.add(r)
         }
         if (list.isEmpty()) {
@@ -147,7 +166,6 @@ class MaxAgent(
     }
 
     private fun collectNodes(node: AccessibilityNodeInfo, out: MutableList<ScreenElement>) {
-        // Max 42 compact elements taaki token limit kabhi cross na ho
         if (out.size >= 42) return
         if (!node.isVisibleToUser) return
 
@@ -215,8 +233,8 @@ Goal: $goal
 Step $step/$maxSteps | Done: $histText
 $screenText
 Return ONLY JSON:
-{"action":"click","id":5,"reason":"..."} or {"action":"type","id":3,"text":"clean text","reason":"..."} or {"action":"tap","x":540,"y":1200,"reason":"..."} or {"action":"scroll_down"|"open_quick_settings"|"back"|"done"|"fail","reason":"..."}
-Rules: Type clean query without 'karo/search'. After typing, click matching item, Search, Send, Install, Directions/Start, or switch. Return "done" only when goal is visibly complete.
+{"action":"click","id":5,"reason":"..."} or {"action":"type","id":3,"text":"clean text","reason":"..."} or {"action":"tap","x":540,"y":1200,"reason":"..."} or {"action":"scroll_down"|"open_quick_settings"|"back"|"wait"|"done"|"fail","reason":"..."}
+Rules: Type clean query without 'karo/search'. After typing, click matching item, Search, Send, Install, Directions/Start, or switch. If app is still loading, return "wait". Return "done" only when goal is visibly complete.
 """.trimIndent()
     }
 
@@ -259,16 +277,11 @@ Rules: Type clean query without 'karo/search'. After typing, click matching item
     }
 
     private fun performTap(x: Float, y: Float) {
-        setOverlayPassThrough?.invoke(true)
-        try {
-            val path = Path().apply { moveTo(x, y) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            service.dispatchGesture(gesture, null, null)
-            Thread.sleep(110L)
-        } finally {
-            setOverlayPassThrough?.invoke(false)
-        }
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        service.dispatchGesture(gesture, null, null)
+        Thread.sleep(110L)
     }
 
     private fun performSwipe(x1Ratio: Float, y1Ratio: Float, x2Ratio: Float, y2Ratio: Float) {
@@ -278,18 +291,13 @@ Rules: Type clean query without 'karo/search'. After typing, click matching item
         val x2 = dm.widthPixels * x2Ratio
         val y2 = dm.heightPixels * y2Ratio
 
-        setOverlayPassThrough?.invoke(true)
-        try {
-            val path = Path().apply {
-                moveTo(x1, y1)
-                lineTo(x2, y2)
-            }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            service.dispatchGesture(gesture, null, null)
-            Thread.sleep(340L)
-        } finally {
-            setOverlayPassThrough?.invoke(false)
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
         }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        service.dispatchGesture(gesture, null, null)
+        Thread.sleep(340L)
     }
 }
