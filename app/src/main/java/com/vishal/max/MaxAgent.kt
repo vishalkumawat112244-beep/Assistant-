@@ -38,7 +38,6 @@ class MaxAgent(
 
     fun run(goal: String, maxSteps: Int = 12): AgentResult {
         val history = mutableListOf<String>()
-        // Agent ke poore run ke dauran capsule ko non-touchable rakho taaki tap se galti se 'User ne roka' na ho
         setOverlayPassThrough?.invoke(true)
 
         try {
@@ -46,13 +45,8 @@ class MaxAgent(
                 if (stopFlag) return AgentResult(false, "User ne roka")
 
                 var elements = dumpScreenElements()
-                // Agar app abhi load ho raha hai (screen par sirf status bar / <4 items hain), to 1.2s aur ruko
                 if (elements.size < 4) {
-                    Thread.sleep(1200L)
-                    elements = dumpScreenElements()
-                }
-                if (elements.size < 3) {
-                    Thread.sleep(1200L)
+                    Thread.sleep(750L)
                     elements = dumpScreenElements()
                 }
 
@@ -81,14 +75,14 @@ class MaxAgent(
                             val y = cmd.optDouble("y", -1.0).toFloat()
                             if (x > 0f && y > 0f) performTap(x, y)
                         }
-                        Thread.sleep(1100L)
+                        Thread.sleep(550L)
                     }
 
                     "tap" -> {
                         val x = cmd.optDouble("x", -1.0).toFloat()
                         val y = cmd.optDouble("y", -1.0).toFloat()
                         if (x > 0f && y > 0f) performTap(x, y)
-                        Thread.sleep(1100L)
+                        Thread.sleep(550L)
                     }
 
                     "type" -> {
@@ -99,30 +93,30 @@ class MaxAgent(
                         if (target != null) {
                             typeIntoElement(target, text)
                         }
-                        Thread.sleep(1200L)
+                        Thread.sleep(650L)
                     }
 
                     "scroll_down" -> {
                         performSwipe(0.5f, 0.78f, 0.5f, 0.25f)
-                        Thread.sleep(900L)
+                        Thread.sleep(550L)
                     }
 
                     "scroll_up" -> {
                         performSwipe(0.5f, 0.28f, 0.5f, 0.78f)
-                        Thread.sleep(900L)
+                        Thread.sleep(550L)
                     }
 
                     "open_quick_settings" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-                        Thread.sleep(950L)
+                        Thread.sleep(600L)
                     }
 
                     "back" -> {
                         service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                        Thread.sleep(800L)
+                        Thread.sleep(500L)
                     }
 
-                    "wait" -> Thread.sleep(1200L)
+                    "wait" -> Thread.sleep(750L)
 
                     else -> return AgentResult(false, "Unknown action: $action")
                 }
@@ -152,7 +146,6 @@ class MaxAgent(
             ) continue
             val r = w.root ?: continue
             if (r.packageName?.toString() == myPkg) continue
-            // Status bar / navigation bar ko skip karke asli app window lo
             val pkg = r.packageName?.toString().orEmpty()
             if (pkg == "com.android.systemui" && w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
             list.add(r)
@@ -278,10 +271,10 @@ Rules: Type clean query without 'karo/search'. After typing, click matching item
 
     private fun performTap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         service.dispatchGesture(gesture, null, null)
-        Thread.sleep(110L)
+        Thread.sleep(80L)
     }
 
     private fun performSwipe(x1Ratio: Float, y1Ratio: Float, x2Ratio: Float, y2Ratio: Float) {
@@ -295,9 +288,9 @@ Rules: Type clean query without 'karo/search'. After typing, click matching item
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 260L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         service.dispatchGesture(gesture, null, null)
-        Thread.sleep(340L)
+        Thread.sleep(280L)
     }
 }
