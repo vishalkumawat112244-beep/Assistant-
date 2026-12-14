@@ -22,24 +22,36 @@ data class ExecutionOutcome(
 class MaxActionExecutor(private val context: Context) {
 
     suspend fun executeDecision(decision: BrainDecision, brain: MaxBrain): ExecutionOutcome {
-        val steps = if (decision.steps.isNotEmpty()) {
-            decision.steps
+        val baseSteps = if (decision.steps.isNotEmpty()) {
+            decision.steps.toMutableList()
         } else {
-            listOf(BrainStep(decision.action, decision.target, decision.extra))
+            mutableListOf(BrainStep(decision.action, decision.target, decision.extra))
+        }
+
+        // Auto-Vision Backup: Agar AI ne sirf open_app diya ho par user ne andar ka kaam (search/download/follow/message/set) bola ho, to screen_agent apne aap jod do!
+        if (baseSteps.size == 1 && baseSteps[0].action == "open_app") {
+            val u = decision.userSaid.lowercase()
+            val hasInnerTask = u.contains("search") || u.contains("download") || u.contains("install") ||
+                u.contains("follow") || u.contains("message") || u.contains("messej") ||
+                u.contains("bhejo") || u.contains("send") || u.contains("play") ||
+                u.contains("chalao") || u.contains("set") || u.contains("bana") || u.contains("likh")
+            if (hasInnerTask) {
+                baseSteps.add(BrainStep("screen_agent", "Complete user request: ${decision.userSaid}", ""))
+            }
         }
 
         val logs = mutableListOf<String>()
         var spokenOverride: String? = null
 
-        for ((idx, step) in steps.withIndex()) {
+        for ((idx, step) in baseSteps.withIndex()) {
             if (step.action == "chat" || step.action == "silent") continue
             val out = executeSingleStep(step, brain)
             logs.add(out.actionLog)
             if (!out.spokenOverride.isNullOrBlank()) {
                 spokenOverride = out.spokenOverride
             }
-            if (idx < steps.size - 1) {
-                delay(1100L)
+            if (idx < baseSteps.size - 1) {
+                delay(1200L)
             }
         }
 
@@ -70,12 +82,11 @@ class MaxActionExecutor(private val context: Context) {
                     return ExecutionOutcome("Accessibility band hai")
                 }
                 val res = withContext(Dispatchers.IO) {
-                    acc.executeSingle(step.target, brain, 14)
+                    acc.executeSingle(step.target, brain, 12)
                 }
                 ExecutionOutcome(res.message)
             }
 
-            // Hotspot, Bluetooth, Wi-Fi, Dark mode, Mobile data, Location sabhi ko Quick Settings / Settings se seedha handle karta hai
             "quick_setting" -> {
                 val settingName = step.target.trim()
                 val wantOn = step.extra.lowercase().trim() != "off"
@@ -158,7 +169,7 @@ class MaxActionExecutor(private val context: Context) {
                     ExecutionOutcome("whatsapp_sent: ${step.target}")
                 } else if (acc != null) {
                     openInstalledApp("WhatsApp")
-                    delay(1100L)
+                    delay(1200L)
                     val res = withContext(Dispatchers.IO) {
                         acc.executeSingle(
                             "In WhatsApp, tap Search, type '${step.target}', open their chat, type '${step.extra}', and tap Send",
