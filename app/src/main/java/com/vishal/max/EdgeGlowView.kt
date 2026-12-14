@@ -18,7 +18,7 @@ class EdgeGlowView(context: Context) : View(context) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(242, 10, 12, 20)
+        color = Color.argb(248, 8, 10, 16)
     }
 
     private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -66,11 +66,11 @@ class EdgeGlowView(context: Context) : View(context) {
         val d = resources.displayMetrics.density
         val t = (System.currentTimeMillis() % 100000L) / 1000f
 
-        // Center punch-hole camera ke theek neeche fit hone wala sleek pill
-        val capW = w * 0.62f
+        // Bilkul top edge se chipka hua black Dynamic Island pill (punch-hole camera iske andar sama jayega)
+        val capW = w * 0.66f
         val capH = 44f * d
         val left = (w - capW) * 0.5f
-        val top = 6f * d
+        val top = 4f * d
         val radius = capH * 0.5f
         capsuleRect.set(left, top, left + capW, top + capH)
 
@@ -86,9 +86,10 @@ class EdgeGlowView(context: Context) : View(context) {
 
         auraPaint.shader = borderShader
         auraPaint.strokeWidth = 7f * d
-        auraPaint.alpha = 70
+        auraPaint.alpha = 75
         canvas.drawRoundRect(capsuleRect, radius, radius, auraPaint)
 
+        // Peeche poora Black background
         canvas.drawRoundRect(capsuleRect, radius, radius, bgPaint)
 
         canvas.save()
@@ -96,7 +97,8 @@ class EdgeGlowView(context: Context) : View(context) {
         clipPath.addRoundRect(capsuleRect, radius, radius, Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        val cy = capsuleRect.centerY()
+        // Andar chalti hui rainbow voice waves
+        val cy = capsuleRect.centerY() + (4f * d)
         val usableW = capsuleRect.width() - (16f * d)
         val startX = capsuleRect.left + (8f * d)
         val speed = if (isThinking) 5.8f else 3.8f
@@ -107,7 +109,7 @@ class EdgeGlowView(context: Context) : View(context) {
             wavePath.reset()
             val freq = 2.0f + layer * 0.65f
             val phase = t * speed + layer * 1.4f
-            val maxAmp = (capH * 0.24f) * ampScale * (1f - layer * 0.16f)
+            val maxAmp = (capH * 0.22f) * ampScale * (1f - layer * 0.16f)
 
             var step = 0
             while (step <= 48) {
@@ -120,29 +122,29 @@ class EdgeGlowView(context: Context) : View(context) {
             }
 
             wavePaint.shader = borderShader
-            wavePaint.strokeWidth = (3.4f - layer * 0.7f) * d
-            wavePaint.alpha = 215 - layer * 45
+            wavePaint.strokeWidth = (3.3f - layer * 0.65f) * d
+            wavePaint.alpha = 220 - layer * 45
             canvas.drawPath(wavePath, wavePaint)
 
             if (layer == 0) {
-                coreWavePaint.strokeWidth = 1.2f * d
+                coreWavePaint.strokeWidth = 1.15f * d
                 canvas.drawPath(wavePath, coreWavePaint)
             }
         }
 
         val dot1X = capsuleRect.left + capW * (0.28f + 0.08f * sin(t * 2.1f))
-        val dot1Y = cy - (7f * d) * sin(t * 3.0f)
-        canvas.drawCircle(dot1X, dot1Y, 1.4f * d, dotPaint)
+        val dot1Y = cy - (6f * d) * sin(t * 3.0f)
+        canvas.drawCircle(dot1X, dot1Y, 1.3f * d, dotPaint)
 
         val dot2X = capsuleRect.left + capW * (0.72f + 0.08f * sin(t * 1.7f + 1.2f))
-        val dot2Y = cy + (7f * d) * sin(t * 2.6f + 0.8f)
-        canvas.drawCircle(dot2X, dot2Y, 1.3f * d, dotPaint)
+        val dot2Y = cy + (6f * d) * sin(t * 2.6f + 0.8f)
+        canvas.drawCircle(dot2X, dot2Y, 1.2f * d, dotPaint)
 
         canvas.restore()
 
         borderPaint.shader = borderShader
-        borderPaint.strokeWidth = 1.4f * d
-        borderPaint.alpha = 225
+        borderPaint.strokeWidth = 1.5f * d
+        borderPaint.alpha = 230
         canvas.drawRoundRect(capsuleRect, radius, radius, borderPaint)
 
         postInvalidateOnAnimation()
