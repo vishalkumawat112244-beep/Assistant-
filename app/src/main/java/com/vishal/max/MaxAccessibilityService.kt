@@ -45,7 +45,43 @@ class MaxAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    // Instagram khulne ke baad bottom bar ke Reels tab par direct click karta hai
+    // Settings page (Bluetooth / Wi-Fi / Dark Mode) par checkable switch ko seedha ON/OFF karta hai
+    fun toggleFirstSwitchOnScreen(wantOn: Boolean): Boolean {
+        val root = getActiveAppRoot() ?: return false
+        val switchNode = findCheckableNode(root)
+        if (switchNode != null) {
+            val currentlyOn = switchNode.isChecked
+            if (currentlyOn == wantOn) return true
+            if (switchNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            var p = switchNode.parent
+            while (p != null) {
+                if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                p = p.parent
+            }
+            val r = Rect()
+            switchNode.getBoundsInScreen(r)
+            if (r.centerX() > 0 && r.centerY() > 0) {
+                tapScreenPoint(r.centerX().toFloat(), r.centerY().toFloat())
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findCheckableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (!node.isVisibleToUser) return null
+        val cls = node.className?.toString().orEmpty()
+        if (node.isCheckable || cls.contains("Switch", ignoreCase = true)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findCheckableNode(child)
+            if (found != null) return found
+        }
+        return null
+    }
+
     fun clickInstagramReelsTab(): Boolean {
         val root = getActiveAppRoot() ?: return false
         val reelsNode = findNodeByDescOrText(root, "reels")
@@ -64,14 +100,12 @@ class MaxAccessibilityService : AccessibilityService() {
                 return true
             }
         }
-        // Fallback: Instagram bottom bar mein 4th icon (Reels) ki exact position
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
         tapScreenPoint(screenW * 0.70f, screenH * 0.96f)
         return true
     }
 
-    // Play Store search page par pehle result ke Install button par direct click karta hai
     fun clickPlayStoreInstallButton(): Boolean {
         val root = getActiveAppRoot() ?: return false
         val installNode = findNodeByDescOrText(root, "install")
@@ -108,6 +142,7 @@ class MaxAccessibilityService : AccessibilityService() {
         return null
     }
 
+    // YouTube search results par Sponsored Ad ke neeche wale pehle video par direct click
     fun clickFirstYouTubeVideo(): Boolean {
         val root = getActiveAppRoot() ?: return false
         val screenH = resources.displayMetrics.heightPixels
@@ -130,7 +165,8 @@ class MaxAccessibilityService : AccessibilityService() {
             }
         }
 
-        tapScreenPoint(screenW * 0.5f, screenH * 0.34f)
+        // Sponsored banner ke theek neeche 45% height par direct tap
+        tapScreenPoint(screenW * 0.5f, screenH * 0.45f)
         return true
     }
 
@@ -139,18 +175,25 @@ class MaxAccessibilityService : AccessibilityService() {
         val r = Rect()
         node.getBoundsInScreen(r)
 
-        if (r.top > (screenH * 0.23f).toInt() && r.bottom < (screenH * 0.78f).toInt() && r.height() > 120) {
+        if (r.top > (screenH * 0.25f).toInt() && r.bottom < (screenH * 0.85f).toInt() && r.height() > 140) {
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
             val txt = node.text?.toString()?.lowercase().orEmpty()
             val combined = "$desc $txt"
 
             val isAdOrChip = combined.contains("sponsored") ||
                 combined.contains("ad ·") ||
-                combined.contains("shorts") ||
+                combined.contains("install") ||
                 combined.contains("filters") ||
                 combined.contains("all")
 
-            if (!isAdOrChip && (node.isClickable || combined.length > 15)) {
+            // Real YouTube video descriptions mein "views" ya "ago" ya "minutes/seconds" likha hota hai
+            val looksLikeVideo = combined.contains("views") ||
+                combined.contains("ago") ||
+                combined.contains("minute") ||
+                combined.contains("second") ||
+                combined.length > 25
+
+            if (!isAdOrChip && looksLikeVideo) {
                 return node
             }
         }
@@ -231,7 +274,6 @@ class MaxAccessibilityService : AccessibilityService() {
         }
 
         val d = resources.displayMetrics.density
-        // Capsule par click karne par chalta hua kaam wahin ruk jaayega (service band nahi hogi!)
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             (110f * d).toInt(),
@@ -246,9 +288,8 @@ class MaxAccessibilityService : AccessibilityService() {
         val gv = EdgeGlowView(this)
         gv.isThinking = thinking
         gv.setOnClickListener {
-            // Chalte hue agent aur bolne ko wahin rok do, lekin background service chalu rakho
             activeAgent?.stopFlag = true
-            MaxService.lastDebugStatus.value = "Capsule tap: Kaam wahin rok diya (Hey Siri chalu hai)"
+            MaxService.lastDebugStatus.value = "Capsule tap: Kaam wahin rok diya"
             hideTrustedOverlay()
         }
         try {
