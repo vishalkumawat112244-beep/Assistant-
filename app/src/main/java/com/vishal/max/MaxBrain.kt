@@ -4,14 +4,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.media.ToneGenerator
 import android.os.BatteryManager
 import android.os.Environment
 import android.os.StatFs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -19,13 +19,20 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 data class BrainStep(
     val action: String,
@@ -47,16 +54,9 @@ class MaxBrain(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .build()
-
-    // Only Cartesia Indian Female Voices (Sonic-3)
-    private val voiceIds = listOf(
-        "95d51f79-c397-46f9-b49a-23763d3eaa2d",
-        "3b554273-4299-48b9-9aaf-eefd438e3941",
-        "4459a9a5-69d6-4680-b970-e13dc51845b6"
-    )
 
     private val systemPrompt = """
 तुम Max हो, एक प्यारी, समझदार और दोस्ताना भारतीय महिला AI Assistant।
@@ -91,7 +91,7 @@ class MaxBrain(private val context: Context) {
 }
 """.trimIndent()
 
-    private var currentTrack: AudioTrack? = null
+    private var mediaPlayer: MediaPlayer? = null
 
     private fun getGroqKey(): String {
         val raw = BuildConfig.GROQ_API_KEY.trim()
@@ -100,12 +100,14 @@ class MaxBrain(private val context: Context) {
 
     fun stopSpeaking() {
         try {
-            currentTrack?.pause()
-            currentTrack?.flush()
-            currentTrack?.release()
+            mediaPlayer?.stop()
         } catch (_: Exception) {
         }
-        currentTrack = null
+        try {
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
     }
 
     fun playInstantWakeBeep() {
@@ -118,7 +120,7 @@ class MaxBrain(private val context: Context) {
         }
     }
 
-    // Sirf Cartesia TTS se hi bolegi — agar text bada ho to chhote hisson mein baant kar fast bolegi
+    // 100% Free Unlimited Cloud Neural Female Voice (hi-IN-SwaraNeural) — bina Android TTS aur bina kisi credit limit ke!
     suspend fun speakText(text: String) = withContext(Dispatchers.IO) {
         val clean = text
             .replace("*", "")
@@ -128,37 +130,129 @@ class MaxBrain(private val context: Context) {
             .trim()
         if (clean.isEmpty()) return@withContext
 
-        val parts = splitForFastCartesia(clean)
-        for (part in parts) {
-            val pcm = fetchCartesiaPcm(part)
-            if (pcm != null && pcm.size > 1000) {
-                playPcm(pcm)
+        val mp3Bytes = fetchNeuralFemaleVoiceMp3(clean)
+        if (mp3Bytes != null && mp3Bytes.size > 400) {
+            playMp3Bytes(mp3Bytes)
+        } else {
+            MaxService.lastDebugStatus.value = "Voice network error - internet check karein"
+        }
+    }
+
+    private suspend fun fetchNeuralFemaleVoiceMp3(text: String): ByteArray? = suspendCancellableCoroutine { cont ->
+        val reqId = UUID.randomUUID().toString().replace("-", "")
+        val wsUrl = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4&ConnectionId=$reqId"
+
+        val request = Request.Builder()
+            .url(wsUrl)
+            .addHeader("Pragma", "no-cache")
+            .addHeader("Cache-Control", "no-cache")
+            .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0")
+            .addHeader("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
+            .build()
+
+        val audioStream = ByteArrayOutputStream()
+        var resumed = false
+
+        val escapedText = text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+
+        val ws = client.newWebSocket(request, object : okhttp3.WebSocketListener() {
+            override fun onOpen(webSocket: okhttp3.WebSocket, response: Response) {
+                val configMsg = "X-Timestamp:2026-12-14T12:00:00.000Z\r\n" +
+                    "Content-Type:application/json; charset=utf-8\r\n" +
+                    "Path:speech.config\r\n\r\n" +
+                    """{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}"""
+                webSocket.send(configMsg)
+
+                val ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='hi-IN'>" +
+                    "<voice name='hi-IN-SwaraNeural'>" +
+                    "<prosody pitch='+4Hz' rate='+4%'>$escapedText</prosody>" +
+                    "</voice></speak>"
+
+                val ssmlMsg = "X-RequestId:$reqId\r\n" +
+                    "Content-Type:application/ssml+xml\r\n" +
+                    "X-Timestamp:2026-12-14T12:00:00.000Z\r\n" +
+                    "Path:ssml\r\n\r\n$ssml"
+                webSocket.send(ssmlMsg)
+            }
+
+            override fun onMessage(webSocket: okhttp3.WebSocket, textMsg: String) {
+                if (textMsg.contains("Path:turn.end")) {
+                    webSocket.close(1000, "done")
+                    if (!resumed && cont.isActive) {
+                        resumed = true
+                        cont.resume(audioStream.toByteArray())
+                    }
+                }
+            }
+
+            override fun onMessage(webSocket: okhttp3.WebSocket, bytes: ByteString) {
+                val arr = bytes.toByteArray()
+                if (arr.size > 2) {
+                    val headerLen = ((arr[0].toInt() and 0xFF) shl 8) or (arr[1].toInt() and 0xFF)
+                    val audioStart = 2 + headerLen
+                    if (audioStart < arr.size) {
+                        audioStream.write(arr, audioStart, arr.size - audioStart)
+                    }
+                }
+            }
+
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: Response?) {
+                if (!resumed && cont.isActive) {
+                    resumed = true
+                    cont.resume(null)
+                }
+            }
+
+            override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) {
+                if (!resumed && cont.isActive) {
+                    resumed = true
+                    cont.resume(audioStream.toByteArray())
+                }
+            }
+        })
+
+        cont.invokeOnCancellation {
+            try {
+                ws.cancel()
+            } catch (_: Exception) {
             }
         }
     }
 
-    private fun splitForFastCartesia(text: String): List<String> {
-        if (text.length <= 130) return listOf(text)
-        val rawSentences = text.split(Regex("(?<=[।.!?])\\s+"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        if (rawSentences.isEmpty()) return listOf(text.take(150))
-
-        val chunks = mutableListOf<String>()
-        var current = StringBuilder()
-        for (s in rawSentences) {
-            if (current.length + s.length > 130 && current.isNotEmpty()) {
-                chunks.add(current.toString().trim())
-                current = StringBuilder(s)
-            } else {
-                if (current.isNotEmpty()) current.append(" ")
-                current.append(s)
+    private suspend fun playMp3Bytes(mp3Bytes: ByteArray) = suspendCancellableCoroutine { cont ->
+        stopSpeaking()
+        val tempFile = File(context.cacheDir, "max_female_voice.mp3")
+        try {
+            FileOutputStream(tempFile).use { it.write(mp3Bytes) }
+            val mp = MediaPlayer()
+            mediaPlayer = mp
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(tempFile.absolutePath)
+            mp.setOnCompletionListener {
+                stopSpeaking()
+                if (cont.isActive) cont.resume(Unit)
             }
+            mp.setOnErrorListener { _, _, _ ->
+                stopSpeaking()
+                if (cont.isActive) cont.resume(Unit)
+                true
+            }
+            mp.prepare()
+            mp.start()
+        } catch (_: Exception) {
+            stopSpeaking()
+            if (cont.isActive) cont.resume(Unit)
         }
-        if (current.isNotEmpty()) {
-            chunks.add(current.toString().trim())
-        }
-        return chunks.take(3)
     }
 
     suspend fun thinkWithGroqAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
@@ -205,7 +299,9 @@ class MaxBrain(private val context: Context) {
             .replace("peril chalo", "par reel chalao", ignoreCase = true)
             .replace("rel chalao", "reel chalao", ignoreCase = true)
             .replace("reels chalao", "reel chalao", ignoreCase = true)
+            .replace("insta light", "Instagram Lite", ignoreCase = true)
             .replace("insta lite", "Instagram Lite", ignoreCase = true)
+            .replace("instagram light", "Instagram Lite", ignoreCase = true)
             .replace("instagram.com", "Instagram", ignoreCase = true)
             .replace("watsapp", "WhatsApp", ignoreCase = true)
             .replace("what's up", "WhatsApp", ignoreCase = true)
@@ -235,6 +331,7 @@ class MaxBrain(private val context: Context) {
             "play store" -> "प्ले स्टोर"
             "youtube" -> "यूट्यूब"
             "instagram" -> "इंस्टाग्राम"
+            "instagram lite" -> "इंस्टाग्राम लाइट"
             "pinterest" -> "पिंटरेस्ट"
             "shopsy" -> "शॉप्सी"
             "meesho" -> "मीशो"
@@ -353,7 +450,6 @@ class MaxBrain(private val context: Context) {
             return BrainDecision(originalText, "dark_mode", "on", "", "गुड नाइट! डार्क मोड ऑन करने की कोशिश कर रही हूँ।")
         }
 
-        // Pinterest, Shopsy, Instagram aadi kisi bhi app ke andar poora search (icon dabana + likhna + search submit)
         val searchableApps = listOf("Pinterest", "Shopsy", "Meesho", "Flipkart", "Amazon", "Instagram", "WhatsApp", "Chrome")
         for (app in searchableApps) {
             if (lower.contains(app.lowercase()) && (lower.contains("search") || lower.contains("सर्च") || lower.contains("dhundo") || lower.contains("ढूंढो"))) {
@@ -445,12 +541,13 @@ class MaxBrain(private val context: Context) {
                 .replace(Regex("\\s+"), " ")
 
             if (appQuery.length in 2..35) {
+                val hindiApp = getHindiAppLabel(appQuery)
                 return BrainDecision(
                     originalText,
                     "playstore_install",
                     appQuery,
                     "",
-                    "प्ले स्टोर पर $appQuery ढूँढ रही हूँ।",
+                    "प्ले स्टोर पर $hindiApp ढूँढ रही हूँ।",
                     steps = listOf(BrainStep("playstore_install", appQuery, ""))
                 )
             }
@@ -840,7 +937,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("model", "whisper-large-v3-turbo")
             .addFormDataPart(
                 "prompt",
-                "Pinterest par black wallpaper search karo, YouTube par Masoom Sharma ke song play karo, Bluetooth on karo, Instagram par reel chalao, Kaise ho, Kya kar rahi ho."
+                "Open Play Store download Instagram Lite, Pinterest par black wallpaper search karo, YouTube par Masoom Sharma ke song play karo, Bluetooth on karo, Kaise ho."
             )
             .build()
 
@@ -870,107 +967,5 @@ class MaxBrain(private val context: Context) {
         } catch (e: Exception) {
             "ERR_NET_${e.javaClass.simpleName}"
         }
-    }
-
-    private fun fetchCartesiaPcm(text: String): ByteArray? {
-        val apiKey = BuildConfig.CARTESIA_API_KEY.trim()
-        if (apiKey.isBlank()) {
-            MaxService.lastDebugStatus.value = "Cartesia API Key missing"
-            return null
-        }
-
-        for (id in voiceIds) {
-            val pcm = callCartesiaSingleVoice(apiKey, id, text)
-            if (pcm != null && pcm.size > 1000) {
-                return pcm
-            }
-        }
-        return null
-    }
-
-    private fun callCartesiaSingleVoice(apiKey: String, id: String, text: String): ByteArray? {
-        val voiceObj = JSONObject().apply {
-            put("mode", "id")
-            put("id", id)
-        }
-        val outFormat = JSONObject().apply {
-            put("container", "raw")
-            put("encoding", "pcm_s16le")
-            put("sample_rate", 24000)
-        }
-        val payload = JSONObject().apply {
-            put("model_id", "sonic-3")
-            put("transcript", text)
-            put("voice", voiceObj)
-            put("output_format", outFormat)
-            put("language", "hi")
-        }
-
-        val ttsUrl = HttpUrl.Builder()
-            .scheme("https")
-            .host("api.cartesia.ai")
-            .addPathSegment("tts")
-            .addPathSegment("bytes")
-            .build()
-
-        val req = Request.Builder()
-            .url(ttsUrl)
-            .addHeader("X-API-Key", apiKey)
-            .addHeader("Cartesia-Version", "2024-11-13")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        return try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}"
-                    return null
-                }
-                resp.body?.bytes()
-            }
-        } catch (e: Exception) {
-            MaxService.lastDebugStatus.value = "Cartesia Net: ${e.message}"
-            null
-        }
-    }
-
-    private fun playPcm(pcm: ByteArray) {
-        stopSpeaking()
-        val sampleRate = 24000
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        val bufferSize = maxOf(minBuf, pcm.size)
-
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-
-        val format = AudioFormat.Builder()
-            .setSampleRate(sampleRate)
-            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
-
-        val track = AudioTrack(
-            attrs,
-            format,
-            bufferSize,
-            AudioTrack.MODE_STATIC,
-            AudioManager.AUDIO_SESSION_ID_GENERATE
-        )
-        currentTrack = track
-        track.write(pcm, 0, pcm.size)
-        track.play()
-
-        val durationMs = (pcm.size / 2L) * 1000L / sampleRate
-        try {
-            Thread.sleep(durationMs + 80L)
-        } catch (_: InterruptedException) {
-        }
-        stopSpeaking()
     }
 }
