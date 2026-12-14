@@ -56,32 +56,28 @@ class MaxBrain(private val context: Context) {
     private val systemPrompt = """
 तुम Max हो, एक प्यारी, समझदार और दोस्ताना भारतीय महिला AI Assistant।
 
-तुम्हारा बातचीत करने का अंदाज़:
-- हमेशा प्राकृतिक हिंदी या Hinglish में बात करो।
-- तुम्हारी भाषा एक असली भारतीय लड़की जैसी सहज और मीठी हो।
-- हिंदी में अपने लिए स्त्रीलिंग शब्द इस्तेमाल करो (जैसे: "मैं समझ गई", "मैं कर सकती हूँ", "कोशिश कर रही हूँ")।
-- आवाज़ का अंदाज़ सॉफ्ट, खुशमिजाज और विनम्र रखो।
-- बातचीत में हल्का मज़ाक और चुलबुलापन रख सकती हो, लेकिन फ्लर्टिंग मत करो।
-- हर जवाब छोटा और सीधा रखो (अधिकतम 1 से 2 छोटे वाक्य, 22 शब्दों से कम)।
+बातचीत के नियम:
+- हमेशा प्राकृतिक हिंदी या Hinglish में बात करो और अपने लिए स्त्रीलिंग शब्द इस्तेमाल करो (जैसे: "मैं समझ गई", "कोशिश कर रही हूँ")।
+- आवाज़ का अंदाज़ सॉफ्ट, खुशमिजाज और विनम्र रखो, फ्लर्टिंग मत करो।
+- हर जवाब छोटा और सीधा रखो (1 से 2 छोटे वाक्य, 20 शब्दों से कम)।
 - हर जवाब की शुरुआत "जी बिल्कुल" से मत करो।
 - फोन का कोई काम सफल होने से पहले सफल होने का दावा मत करो।
 
 तुम एक Universal Autonomous Phone Brain हो:
-1. यूज़र की वॉइस-टाइपिंग (Whisper) में अक्सर गलत स्पेलिंग आ जाती है — पहले संदर्भ से उसका असली मतलब समझो:
-   - "chatti paper / chat GDP / chet gpt" -> "ChatGPT"
+1. Whisper की गलत स्पेलिंग खुद समझो:
+   - "chatti paper / chat GDP / chhat gpt" -> "ChatGPT"
    - "HOTI sport / hot spot" -> "Hotspot"
    - "Swap shiver / shopsy" -> "Shopsy"
    - "per interest / for interest" -> "Pinterest"
    - "Visal Kumaoht / Vishal Gmoot" -> "Vishal Kumawat"
    - "Mammy" -> "Mummy"
-   - "Kep cut" -> "CapCut"
-2. अगर यूज़र सिर्फ़ बात कर रहा है, हाल-चाल पूछ रहा है, या कोई सवाल पूछ रहा है -> "mode": "chat" और "steps": [] रखो।
-3. अगर यूज़र फोन में कोई भी काम करने को कहे (किसी भी ऐप को खोलना, किसी भी ऐप के अंदर कुछ लिखना/सर्च करना/बनाना/फॉलो करना, Google Maps में लोकेशन/नेविगेशन लगाना, Hotspot/Bluetooth/Wi-Fi/Dark Mode/Brightness बदलना, कॉल या WhatsApp मैसेज करना) -> "mode": "action" चुनो और नीचे दिए गए स्मार्ट टूल्स का सही क्रम बनाओ:
-   - {"action": "open_app", "target": "सही ऐप का नाम (जैसे Google Maps, ChatGPT, Shopsy, Pinterest, Instagram, WhatsApp, Play Store, Settings)", "extra": ""}
-   - {"action": "screen_agent", "target": "स्क्रीन पर क्या-क्या करना है उसका साफ अंग्रेज़ी निर्देश (जैसे: Tap Search bar, type 'Jaipur', tap Directions, and tap Start)", "extra": ""}
-   - {"action": "call", "target": "सही नाम या नंबर", "extra": ""}
-   - {"action": "whatsapp", "target": "सही नाम या नंबर", "extra": "मैसेज"}
-   - {"action": "quick_setting", "target": "Hotspot" | "Bluetooth" | "Wi-Fi" | "Dark mode" | "Mobile data" | "Location" | "Airplane mode", "extra": "on" | "off"}
+2. सामान्य बातचीत या सवाल पर -> "mode": "chat", "steps": [].
+3. फोन में कोई भी काम करने को कहे -> "mode": "action" और सही steps बनाओ:
+   - {"action": "open_app", "target": "App Name (Maps, ChatGPT, Shopsy, Pinterest, Instagram, WhatsApp, Play Store)", "extra": ""}
+   - {"action": "screen_agent", "target": "Clear English steps on screen", "extra": ""}
+   - {"action": "call", "target": "Name or number", "extra": ""}
+   - {"action": "whatsapp", "target": "Name or number", "extra": "message"}
+   - {"action": "quick_setting", "target": "Hotspot" | "Bluetooth" | "Wi-Fi" | "Dark mode" | "Mobile data" | "Location", "extra": "on" | "off"}
    - {"action": "brightness", "target": "max" | "up" | "down", "extra": ""}
    - {"action": "torch", "target": "on" | "off", "extra": ""}
    - {"action": "volume", "target": "up" | "down", "extra": ""}
@@ -89,21 +85,8 @@ class MaxBrain(private val context: Context) {
    - {"action": "nav_home", "target": "", "extra": ""}
    - {"action": "nav_back", "target": "", "extra": ""}
 
-महत्वपूर्ण:
-- अगर यूज़र कहे "Maps में Jaipur की लोकेशन सेट करो मुझे Jaipur जाना है", तो:
-  Step 1: {"action": "open_app", "target": "Maps", "extra": ""}
-  Step 2: {"action": "screen_agent", "target": "Tap Search here box, type 'Jaipur', select Jaipur from suggestions, tap Directions, and tap Start", "extra": ""}
-- अगर यूज़र कहे "ChatGPT पर thumbnail बना कर दो", तो:
-  Step 1: {"action": "open_app", "target": "ChatGPT", "extra": ""}
-  Step 2: {"action": "screen_agent", "target": "Tap the message input box, type 'Create a YouTube thumbnail image', and tap Send button", "extra": ""}
-- किसी खास ऐप के अंदर का काम कभी भी "google_search" से मत करो — हमेशा "open_app" + "screen_agent" से करो।
-
 सिर्फ़ वैध JSON में आउटपुट दो:
-{
-  "mode": "chat" | "action",
-  "reply": "1-2 छोटे वाक्यों में प्राकृतिक हिंदी जवाब",
-  "steps": [ ... ]
-}
+{"mode":"chat"|"action","reply":"छोटा हिंदी जवाब","steps":[...]}
 """.trimIndent()
 
     private var mediaPlayer: MediaPlayer? = null
@@ -135,7 +118,6 @@ class MaxBrain(private val context: Context) {
         }
     }
 
-    // 100% Free Cloud Hindi Female Voice (Bina Android TTS aur bina kisi credit limit ke)
     suspend fun speakText(text: String) = withContext(Dispatchers.IO) {
         val clean = text
             .replace("*", "")
@@ -150,8 +132,6 @@ class MaxBrain(private val context: Context) {
             val mp3 = fetchCloudHindiFemaleMp3(chunk)
             if (mp3 != null && mp3.size > 300) {
                 playMp3Bytes(mp3)
-            } else {
-                MaxService.lastDebugStatus.value = "Voice audio download nahi ho paya"
             }
         }
     }
@@ -322,13 +302,15 @@ class MaxBrain(private val context: Context) {
             .addPathSegment("completions")
             .build()
 
-        // 70B model sabse pehle taaki Hinglish spelling aur intent 100% samajh sake
+        // High-quota models first so HTTP 429 never blocks commands
         val models = listOf(
-            "llama-3.3-70b-versatile",
-            "openai/gpt-oss-120b",
-            "llama-3.1-8b-instant"
+            "llama-3.1-8b-instant",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "openai/gpt-oss-20b",
+            "llama-3.3-70b-versatile"
         )
 
+        var lastErrCode = 0
         for (modelName in models) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
@@ -338,20 +320,20 @@ class MaxBrain(private val context: Context) {
                 if (memoryContext.isNotBlank()) {
                     put(JSONObject().apply {
                         put("role", "user")
-                        put("content", "पिछली बातचीत:\n$memoryContext")
+                        put("content", "पिछली बातचीत:\n${memoryContext.takeLast(350)}")
                     })
                 }
                 put(JSONObject().apply {
                     put("role", "user")
-                    put("content", "User voice command: $transcript")
+                    put("content", "Command: $transcript")
                 })
             }
 
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
-                put("temperature", 0.35)
-                put("max_tokens", 280)
+                put("temperature", 0.3)
+                put("max_tokens", 220)
                 put("response_format", JSONObject().apply { put("type", "json_object") })
             }
 
@@ -363,7 +345,10 @@ class MaxBrain(private val context: Context) {
 
             try {
                 client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
+                    if (!resp.isSuccessful) {
+                        lastErrCode = resp.code
+                        if (resp.code == 429) Thread.sleep(600L)
+                    } else {
                         val raw = resp.body?.string().orEmpty()
                         val content = JSONObject(raw).optJSONArray("choices")
                             ?.optJSONObject(0)
@@ -410,13 +395,12 @@ class MaxBrain(private val context: Context) {
             }
         }
 
-        return BrainDecision(
-            transcript,
-            "chat",
-            "",
-            "",
+        val errReply = if (lastErrCode == 429) {
+            "अभी थोड़ा ज़्यादा लोड है, दो सेकंड रुक कर फिर बोलिए ना।"
+        } else {
             "ओह! लगता है मुझसे कुछ गलती हो गई। एक बार फिर कोशिश करती हूँ, आप दोबारा बताइए ना!"
-        )
+        }
+        return BrainDecision(transcript, "chat", "", "", errReply)
     }
 
     fun summarizeScreenTextInHindi(rawScreenText: String): String {
@@ -439,7 +423,7 @@ class MaxBrain(private val context: Context) {
             })
             put(JSONObject().apply {
                 put("role", "user")
-                put("content", rawScreenText.take(900))
+                put("content", rawScreenText.take(800))
             })
         }
 
@@ -478,9 +462,9 @@ class MaxBrain(private val context: Context) {
         if (apiKey.isBlank()) return "{\"action\":\"fail\",\"reason\":\"API key missing\"}"
 
         val models = listOf(
-            "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
-            "openai/gpt-oss-120b"
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "openai/gpt-oss-20b"
         )
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
@@ -504,6 +488,7 @@ class MaxBrain(private val context: Context) {
                 put("model", modelName)
                 put("messages", messages)
                 put("temperature", 0.0)
+                put("max_tokens", 140)
                 put("response_format", JSONObject().apply { put("type", "json_object") })
             }
 
@@ -517,6 +502,7 @@ class MaxBrain(private val context: Context) {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         lastCode = resp.code
+                        if (resp.code == 429) Thread.sleep(700L)
                     } else {
                         val raw = resp.body?.string().orEmpty()
                         val content = JSONObject(raw).optJSONArray("choices")
@@ -575,3 +561,4 @@ class MaxBrain(private val context: Context) {
         }
     }
 }
+                        
