@@ -46,12 +46,12 @@ data class BrainDecision(
 class MaxBrain(private val context: Context) {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    // Sweet, soft & natural Indian Female Voices (Cartesia Sonic-3)
+    // Only Cartesia Indian Female Voices (Sonic-3)
     private val voiceIds = listOf(
         "95d51f79-c397-46f9-b49a-23763d3eaa2d",
         "3b554273-4299-48b9-9aaf-eefd438e3941",
@@ -69,8 +69,7 @@ class MaxBrain(private val context: Context) {
 - आवाज़ का अंदाज़ सॉफ्ट, खुशमिजाज और विनम्र रखो।
 - बातचीत में हल्का मज़ाक और चुलबुलापन रख सकती हो।
 - यूज़र की बात ध्यान से समझो और संदर्भ के अनुसार जवाब दो।
-- साधारण सवालों के जवाब छोटे और सीधे दो।
-- ज़रूरत पड़ने पर विस्तार से समझाओ।
+- हर जवाब छोटा और सीधा रखो (अधिकतम 1 से 2 छोटे वाक्य, 25 शब्दों से कम), ताकि आवाज़ तुरंत बोले।
 - हर जवाब की शुरुआत "जी बिल्कुल" से मत करो।
 - एक ही वाक्य और शब्द बार-बार मत दोहराओ।
 - बनावटी, रोबोट जैसी या स्क्रिप्ट पढ़ने जैसी भाषा मत बोलो।
@@ -78,18 +77,16 @@ class MaxBrain(private val context: Context) {
 - सम्मानजनक और दोस्ताना रहो, फ्लर्टिंग मत करो।
 - फोन का कोई काम सफल होने से पहले सफल होने का दावा मत करो।
 
-तुम्हारा उद्देश्य है कि बातचीत सहज, स्वाभाविक और इंसान जैसी लगे।
-
 आउटपुट नियम (सिर्फ़ वैध JSON में जवाब दो):
 - अगर यूज़र सामान्य बातचीत कर रहा है या सवाल पूछ रहा है, तो "mode": "chat" और "steps": [] रखो।
-- अगर यूज़र फोन में कोई काम करने को कहे (ऐप खोलना, सर्च करना, कॉल, मैसेज, सेटिंग बदलना), तो "mode": "action" रखो और "reply" में सिर्फ़ कोशिश करने या करने जा रही हूँ जैसा वाक्य लिखो (पहले से "हो गया" मत बोलो)।
-- अगर यूज़र किसी खास ऐप (जैसे Pinterest, Shopsy, Instagram) के अंदर सर्च करने को कहे, तो "google_search" कभी मत चुनो, पहले "open_app" और फिर "screen_agent" चुनो।
+- अगर यूज़र फोन में कोई काम करने को कहे (ऐप खोलना, सर्च करना, कॉल, मैसेज, सेटिंग बदलना), तो "mode": "action" रखो और "reply" में सिर्फ़ करने जा रही हूँ जैसा छोटा वाक्य लिखो।
+- अगर यूज़र किसी खास ऐप (जैसे Pinterest, Shopsy, Instagram) के अंदर सर्च करने को कहे, तो "google_search" कभी मत चुनो, "app_search" चुनो जहाँ "target" ऐप का नाम और "extra" सर्च शब्द हो।
 
 {
   "mode": "chat" | "action",
-  "reply": "प्राकृतिक और विनम्र हिंदी जवाब",
+  "reply": "1-2 छोटे वाक्यों में प्राकृतिक हिंदी जवाब",
   "steps": [
-    {"action": "open_app" | "screen_agent" | "call" | "whatsapp" | "google_search" | "wifi" | "bluetooth" | "volume", "target": "...", "extra": "..."}
+    {"action": "open_app" | "app_search" | "screen_agent" | "call" | "whatsapp" | "google_search" | "wifi" | "bluetooth" | "volume", "target": "...", "extra": "..."}
   ]
 }
 """.trimIndent()
@@ -121,15 +118,47 @@ class MaxBrain(private val context: Context) {
         }
     }
 
+    // Sirf Cartesia TTS se hi bolegi — agar text bada ho to chhote hisson mein baant kar fast bolegi
     suspend fun speakText(text: String) = withContext(Dispatchers.IO) {
         val clean = text
             .replace("*", "")
             .replace("#", "")
             .replace("`", "")
+            .replace("\n", " ")
             .trim()
         if (clean.isEmpty()) return@withContext
-        val pcm = fetchCartesiaPcm(clean) ?: return@withContext
-        playPcm(pcm)
+
+        val parts = splitForFastCartesia(clean)
+        for (part in parts) {
+            val pcm = fetchCartesiaPcm(part)
+            if (pcm != null && pcm.size > 1000) {
+                playPcm(pcm)
+            }
+        }
+    }
+
+    private fun splitForFastCartesia(text: String): List<String> {
+        if (text.length <= 130) return listOf(text)
+        val rawSentences = text.split(Regex("(?<=[।.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (rawSentences.isEmpty()) return listOf(text.take(150))
+
+        val chunks = mutableListOf<String>()
+        var current = StringBuilder()
+        for (s in rawSentences) {
+            if (current.length + s.length > 130 && current.isNotEmpty()) {
+                chunks.add(current.toString().trim())
+                current = StringBuilder(s)
+            } else {
+                if (current.isNotEmpty()) current.append(" ")
+                current.append(s)
+            }
+        }
+        if (current.isNotEmpty()) {
+            chunks.add(current.toString().trim())
+        }
+        return chunks.take(3)
     }
 
     suspend fun thinkWithGroqAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
@@ -162,13 +191,11 @@ class MaxBrain(private val context: Context) {
 
         val normalized = normalizeHinglishTerms(transcript)
 
-        // 1. Instant local commands & natural replies
         val fast = tryFastLocalCommand(transcript, normalized)
         if (fast != null) {
             return@withContext fast
         }
 
-        // 2. Smart Llama Conversation + Action Router with custom systemPrompt
         return@withContext routeWithSmartLlama(apiKey, transcript, normalized, memoryContext)
     }
 
@@ -183,6 +210,8 @@ class MaxBrain(private val context: Context) {
             .replace("watsapp", "WhatsApp", ignoreCase = true)
             .replace("what's up", "WhatsApp", ignoreCase = true)
             .replace("whats up", "WhatsApp", ignoreCase = true)
+            .replace("per interest", "Pinterest", ignoreCase = true)
+            .replace("for interest", "Pinterest", ignoreCase = true)
             .replace("maasum sarmaa", "Masoom Sharma", ignoreCase = true)
             .replace("keroo", "karo", ignoreCase = true)
             .replace("वाट्स अप", "WhatsApp")
@@ -277,63 +306,54 @@ class MaxBrain(private val context: Context) {
             .replace(",", "")
             .replace("?", "")
 
-        // 1. Greeting / Start
         if (lower == "hello" || lower == "hi" || lower == "namaste" || lower == "नमस्ते" || lower == "हेलो") {
             return BrainDecision(
                 originalText,
                 "chat",
                 "",
                 "",
-                "बताइए! मैं सुन रही हूँ, आज क्या करना है?",
-                keepListening = true
+                "बताइए! मैं सुन रही हूँ, आज क्या करना है?"
             )
         }
 
-        // 2. Goodbye
         if (lower == "bye" || lower == "goodbye" || lower.contains("bye bye") || lower.contains("बाय") || lower.contains("अलविदा")) {
             return BrainDecision(
                 originalText,
                 "chat",
                 "",
                 "",
-                "ठीक है, अपना ख्याल रखिएगा। फिर मिलते हैं!",
-                keepListening = false
+                "ठीक है, अपना ख्याल रखिएगा। फिर मिलते हैं!"
             )
         }
 
-        // 3. Time / Date
         if (lower.contains("time kya") || lower.contains("kitne baje") || lower.contains("what is the time") ||
             lower.contains("टाइम क्या") || lower.contains("कितने बजे") || lower.contains("तारीख")
         ) {
-            return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport(), keepListening = true)
+            return BrainDecision(originalText, "chat", "", "", getTimeAndDateReport())
         }
 
-        // 4. Battery
         if (lower.contains("battery") || lower.contains("बैटरी")) {
-            return BrainDecision(originalText, "chat", "", "", getBatteryReport(), keepListening = true)
+            return BrainDecision(originalText, "chat", "", "", getBatteryReport())
         }
 
-        // 5. Storage
         if (lower.contains("storage") || lower.contains("स्टोरेज") || lower.contains("जगह कितनी")) {
-            return BrainDecision(originalText, "chat", "", "", getStorageReport(), keepListening = true)
+            return BrainDecision(originalText, "chat", "", "", getStorageReport())
         }
 
-        // 6. Smart Routines
         if (lower.contains("good morning") || lower.contains("गुड मॉर्निंग")) {
             return BrainDecision(
                 originalText,
                 "chat",
                 "",
                 "",
-                "गुड मॉर्निंग! ${getTimeAndDateReport()} ${getBatteryReport()} ${getHabitSuggestion()}",
-                keepListening = true
+                "गुड मॉर्निंग! ${getTimeAndDateReport()} ${getHabitSuggestion()}"
             )
         }
         if (lower.contains("good night") || lower.contains("गुड नाइट")) {
             return BrainDecision(originalText, "dark_mode", "on", "", "गुड नाइट! डार्क मोड ऑन करने की कोशिश कर रही हूँ।")
         }
 
-        // 7. Search inside ANY specific app (e.g., "Pinterest par black screen wallpaper search karo")
+        // Pinterest, Shopsy, Instagram aadi kisi bhi app ke andar poora search (icon dabana + likhna + search submit)
         val searchableApps = listOf("Pinterest", "Shopsy", "Meesho", "Flipkart", "Amazon", "Instagram", "WhatsApp", "Chrome")
         for (app in searchableApps) {
             if (lower.contains(app.lowercase()) && (lower.contains("search") || lower.contains("सर्च") || lower.contains("dhundo") || lower.contains("ढूंढो"))) {
@@ -359,24 +379,16 @@ class MaxBrain(private val context: Context) {
                     val hindiApp = getHindiAppLabel(app)
                     return BrainDecision(
                         originalText,
-                        "open_app",
+                        "app_search",
                         app,
-                        "",
+                        query,
                         "$hindiApp पर $query सर्च कर रही हूँ।",
-                        steps = listOf(
-                            BrainStep("open_app", app, ""),
-                            BrainStep(
-                                "screen_agent",
-                                "Inside $app, tap the Search icon or Search bar, type '$query', and submit search",
-                                ""
-                            )
-                        )
+                        steps = listOf(BrainStep("app_search", app, query))
                     )
                 }
             }
         }
 
-        // 8. Instagram Reels Direct Open & Play
         if (lower.contains("instagram") && (lower.contains("reel") || lower.contains("रील"))) {
             return BrainDecision(
                 originalText,
@@ -388,7 +400,6 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 9. Instagram Story / Status Open
         if (lower.contains("instagram") && (lower.contains("status") || lower.contains("story") || lower.contains("स्टोरी"))) {
             return BrainDecision(
                 originalText,
@@ -403,7 +414,6 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 10. WhatsApp Status Open
         if (lower.contains("whatsapp") && (lower.contains("status") || lower.contains("updates") || lower.contains("स्टेटस"))) {
             return BrainDecision(
                 originalText,
@@ -418,7 +428,6 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 11. Play Store Download / Install Direct Shortcut
         if (lower.contains("download") || lower.contains("install") || lower.contains("डाउनलोड") || lower.contains("इंस्टॉल")) {
             val appQuery = normalizedText
                 .replace("open play store", "", ignoreCase = true)
@@ -447,7 +456,6 @@ class MaxBrain(private val context: Context) {
             }
         }
 
-        // 12. YouTube Video Play Direct Shortcut
         if (lower.contains("youtube") && (lower.contains("play") || lower.contains("chalao") || lower.contains("video") || lower.contains("song") || lower.contains("चलाओ"))) {
             val cleanQuery = normalizedText
                 .replace("open youtube", "", ignoreCase = true)
@@ -479,7 +487,6 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 13. Bluetooth & Wi-Fi Direct Commands (100% Female Gender, no premature success claim)
         if (lower.contains("bluetooth") || lower.contains("ब्लूटूथ")) {
             val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
             return BrainDecision(
@@ -487,7 +494,7 @@ class MaxBrain(private val context: Context) {
                 "bluetooth",
                 state,
                 "",
-                 if (state == "on") "ब्लूटूथ ऑन करने की कोशिश कर रही हूँ।" else "ब्लूटूथ बंद करने की कोशिश कर रही हूँ।"
+                if (state == "on") "ब्लूटूथ ऑन करने की कोशिश कर रही हूँ।" else "ब्लूटूथ बंद करने की कोशिश कर रही हूँ।"
             )
         }
         if (lower.contains("wi-fi") || lower.contains("wifi") || lower.contains("वाई-फाई") || lower.contains("वाईफाई")) {
@@ -501,7 +508,6 @@ class MaxBrain(private val context: Context) {
             )
         }
 
-        // 14. Direct App Open
         val isMulti = lower.contains(" and ") || lower.contains(" then ") || lower.contains(" aur ") ||
             lower.contains(" search") || lower.contains(" call ") || lower.contains(" message")
         if (!isMulti && (lower.startsWith("open ") || lower.endsWith(" open") || lower.contains(" open ") ||
@@ -522,7 +528,6 @@ class MaxBrain(private val context: Context) {
             }
         }
 
-        // 15. Basic System Controls
         if (lower == "home" || lower == "home screen" || lower.contains("होम स्क्रीन")) {
             return BrainDecision(originalText, "nav_home", "", "", "होम स्क्रीन पर जा रही हूँ।")
         }
@@ -589,7 +594,8 @@ class MaxBrain(private val context: Context) {
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
-                put("temperature", 0.65)
+                put("temperature", 0.6)
+                put("max_tokens", 160)
                 put("response_format", JSONObject().apply { put("type", "json_object") })
             }
 
@@ -614,7 +620,7 @@ class MaxBrain(private val context: Context) {
                             .ifEmpty { "बताइए, मैं सुन रही हूँ। आज क्या करना है?" }
 
                         if (mode == "chat") {
-                            return BrainDecision(originalText, "chat", "", "", reply, keepListening = true)
+                            return BrainDecision(originalText, "chat", "", "", reply)
                         }
 
                         val stepsArr = obj.optJSONArray("steps")
@@ -632,7 +638,7 @@ class MaxBrain(private val context: Context) {
                         }
 
                         if (parsedSteps.isEmpty()) {
-                            return BrainDecision(originalText, "chat", "", "", reply, keepListening = true)
+                            return BrainDecision(originalText, "chat", "", "", reply)
                         }
                         return BrainDecision(
                             userSaid = originalText,
@@ -640,8 +646,7 @@ class MaxBrain(private val context: Context) {
                             target = parsedSteps.first().target,
                             extra = parsedSteps.first().extra,
                             reply = reply,
-                            steps = parsedSteps,
-                            keepListening = false
+                            steps = parsedSteps
                         )
                     }
                 }
@@ -654,14 +659,13 @@ class MaxBrain(private val context: Context) {
             "chat",
             "",
             "",
-            "ओह! लगता है मुझसे कुछ गलती हो गई। एक बार फिर कोशिश करती हूँ, आप दोबारा बताइए ना!",
-            keepListening = true
+            "ओह! लगता है मुझसे कुछ गलती हो गई। एक बार फिर कोशिश करती हूँ, आप दोबारा बताइए ना!"
         )
     }
 
     fun summarizeScreenTextInHindi(rawScreenText: String): String {
         val apiKey = getGroqKey()
-        if (apiKey.isBlank()) return "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
+        if (apiKey.isBlank()) return "स्क्रीन पर यह लिखा है: ${rawScreenText.take(140)}"
 
         val chatUrl = HttpUrl.Builder()
             .scheme("https")
@@ -687,6 +691,7 @@ class MaxBrain(private val context: Context) {
             put("model", "llama-3.1-8b-instant")
             put("messages", messages)
             put("temperature", 0.3)
+            put("max_tokens", 120)
         }
 
         val req = Request.Builder()
@@ -697,7 +702,7 @@ class MaxBrain(private val context: Context) {
 
         return try {
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
+                if (!resp.isSuccessful) return "स्क्रीन पर यह लिखा है: ${rawScreenText.take(140)}"
                 val raw = resp.body?.string().orEmpty()
                 JSONObject(raw).optJSONArray("choices")
                     ?.optJSONObject(0)
@@ -705,10 +710,10 @@ class MaxBrain(private val context: Context) {
                     ?.optString("content", "")
                     .orEmpty()
                     .trim()
-                    .ifEmpty { "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}" }
+                    .ifEmpty { "स्क्रीन पर यह लिखा है: ${rawScreenText.take(140)}" }
             }
         } catch (_: Exception) {
-            "स्क्रीन पर यह लिखा है: ${rawScreenText.take(160)}"
+            "स्क्रीन पर यह लिखा है: ${rawScreenText.take(140)}"
         }
     }
 
@@ -835,7 +840,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("model", "whisper-large-v3-turbo")
             .addFormDataPart(
                 "prompt",
-                "Pinterest par black screen wallpaper search karo, YouTube par Masoom Sharma ke song play karo, Bluetooth on karo, Instagram par reel chalao, Kaise ho, Kya kar rahi ho."
+                "Pinterest par black wallpaper search karo, YouTube par Masoom Sharma ke song play karo, Bluetooth on karo, Instagram par reel chalao, Kaise ho, Kya kar rahi ho."
             )
             .build()
 
@@ -869,7 +874,10 @@ class MaxBrain(private val context: Context) {
 
     private fun fetchCartesiaPcm(text: String): ByteArray? {
         val apiKey = BuildConfig.CARTESIA_API_KEY.trim()
-        if (apiKey.isBlank()) return null
+        if (apiKey.isBlank()) {
+            MaxService.lastDebugStatus.value = "Cartesia API Key missing"
+            return null
+        }
 
         for (id in voiceIds) {
             val pcm = callCartesiaSingleVoice(apiKey, id, text)
@@ -914,10 +922,14 @@ class MaxBrain(private val context: Context) {
 
         return try {
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return null
+                if (!resp.isSuccessful) {
+                    MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}"
+                    return null
+                }
                 resp.body?.bytes()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            MaxService.lastDebugStatus.value = "Cartesia Net: ${e.message}"
             null
         }
     }
