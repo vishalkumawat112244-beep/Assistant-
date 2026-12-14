@@ -6,10 +6,8 @@ import android.content.Intent
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
-import android.os.Build
 import android.provider.ContactsContract
 import android.provider.Settings
-import android.telecom.TelecomManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -28,7 +26,6 @@ class MaxActionExecutor(private val context: Context) {
             mutableListOf(BrainStep(decision.action, decision.target, decision.extra))
         }
 
-        // Auto-Vision Backup: Agar AI ne sirf open_app diya ho par user ne andar ka kaam (search/download/follow/message/set) bola ho, to screen_agent apne aap jod do!
         if (baseSteps.size == 1 && baseSteps[0].action == "open_app") {
             val u = decision.userSaid.lowercase()
             val hasInnerTask = u.contains("search") || u.contains("download") || u.contains("install") ||
@@ -51,7 +48,9 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < baseSteps.size - 1) {
-                delay(1200L)
+                // App ko poori tarah load hone ke liye 2.4 second dena zaroori hai
+                val waitMs = if (step.action == "open_app") 2400L else 1100L
+                delay(waitMs)
             }
         }
 
@@ -98,7 +97,7 @@ class MaxActionExecutor(private val context: Context) {
                         context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         })
-                        delay(900L)
+                        delay(1100L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         ExecutionOutcome("Bluetooth ${if (wantOn) "ON" else "OFF"}")
                     }
@@ -106,7 +105,7 @@ class MaxActionExecutor(private val context: Context) {
                         context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         })
-                        delay(900L)
+                        delay(1100L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         ExecutionOutcome("Wi-Fi ${if (wantOn) "ON" else "OFF"}")
                     }
@@ -161,7 +160,7 @@ class MaxActionExecutor(private val context: Context) {
                     }
                     context.startActivity(waIntent)
                     if (acc != null && msg.isNotBlank()) {
-                        delay(900L)
+                        delay(1800L)
                         withContext(Dispatchers.IO) {
                             acc.executeSingle("Click Send button in WhatsApp chat", brain, 5)
                         }
@@ -169,7 +168,7 @@ class MaxActionExecutor(private val context: Context) {
                     ExecutionOutcome("whatsapp_sent: ${step.target}")
                 } else if (acc != null) {
                     openInstalledApp("WhatsApp")
-                    delay(1200L)
+                    delay(2400L)
                     val res = withContext(Dispatchers.IO) {
                         acc.executeSingle(
                             "In WhatsApp, tap Search, type '${step.target}', open their chat, type '${step.extra}', and tap Send",
@@ -201,13 +200,15 @@ class MaxActionExecutor(private val context: Context) {
 
             "brightness" -> {
                 if (acc != null) {
+                    acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+                    delay(900L)
                     val goal = when (step.target) {
-                        "max" -> "Open Quick Settings or Display Settings, turn off Auto brightness if on, and set Brightness to maximum"
-                        "down" -> "Open Quick Settings or Display Settings and decrease Brightness"
-                        else -> "Open Quick Settings or Display Settings and increase Brightness"
+                        "max" -> "Find the Brightness slider in Quick Settings and tap or swipe on its far right end to set maximum brightness"
+                        "down" -> "Find the Brightness slider in Quick Settings and tap on its left side to lower brightness"
+                        else -> "Find the Brightness slider in Quick Settings and tap on its right side to increase brightness"
                     }
                     withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 8)
+                        acc.executeSingle(goal, brain, 5)
                     }
                 }
                 ExecutionOutcome("brightness_${step.target}")
