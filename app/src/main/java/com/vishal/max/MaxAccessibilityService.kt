@@ -1,7 +1,10 @@
 package com.vishal.max
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -42,7 +45,72 @@ class MaxAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun executeSingle(goal: String, brain: MaxBrain, maxSteps: Int = 10): AgentResult {
+    // YouTube search results page par bina LLM loop ke seedha pehle video par direct click karta hai
+    fun clickFirstYouTubeVideo(): Boolean {
+        val root = getActiveAppRoot() ?: return false
+        val screenH = resources.displayMetrics.heightPixels
+        val screenW = resources.displayMetrics.widthPixels
+
+        val candidate = findBestVideoNode(root, screenH)
+        if (candidate != null) {
+            var cur: AccessibilityNodeInfo? = candidate
+            while (cur != null) {
+                if (cur.isClickable) {
+                    if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                }
+                cur = cur.parent
+            }
+            val r = Rect()
+            candidate.getBoundsInScreen(r)
+            if (r.centerX() > 0 && r.centerY() > 0) {
+                tapScreenPoint(r.centerX().toFloat(), r.centerY().toFloat())
+                return true
+            }
+        }
+
+        // Fallback: Search bar (top 22%) ke neeche pehle video card par direct tap
+        tapScreenPoint(screenW * 0.5f, screenH * 0.34f)
+        return true
+    }
+
+    private fun findBestVideoNode(node: AccessibilityNodeInfo, screenH: Int): AccessibilityNodeInfo? {
+        if (!node.isVisibleToUser) return null
+        val r = Rect()
+        node.getBoundsInScreen(r)
+
+        // Top search bar aur filter chips (top 23%) ko chhod kar video area (23% se 75%) check karo
+        if (r.top > (screenH * 0.23f).toInt() && r.bottom < (screenH * 0.78f).toInt() && r.height() > 120) {
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            val txt = node.text?.toString()?.lowercase().orEmpty()
+            val combined = "$desc $txt"
+
+            val isAdOrChip = combined.contains("sponsored") ||
+                combined.contains("ad ·") ||
+                combined.contains("shorts") ||
+                combined.contains("filters") ||
+                combined.contains("all")
+
+            if (!isAdOrChip && (node.isClickable || combined.length > 15)) {
+                return node
+            }
+        }
+
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findBestVideoNode(child, screenH)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun tapScreenPoint(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        dispatchGesture(gesture, null, null)
+    }
+
+    fun executeSingle(goal: String, brain: MaxBrain, maxSteps: Int = 6): AgentResult {
         val agent = MaxAgent(this) { prompt ->
             brain.askAgentJson(prompt)
         }
