@@ -48,7 +48,7 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < baseSteps.size - 1) {
-                val waitMs = if (step.action == "open_app") 2400L else 1100L
+                val waitMs = if (step.action == "open_app") 1450L else 600L
                 delay(waitMs)
             }
         }
@@ -96,7 +96,7 @@ class MaxActionExecutor(private val context: Context) {
                         context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         })
-                        delay(1100L)
+                        delay(900L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         ExecutionOutcome("Bluetooth ${if (wantOn) "ON" else "OFF"}")
                     }
@@ -104,7 +104,7 @@ class MaxActionExecutor(private val context: Context) {
                         context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         })
-                        delay(1100L)
+                        delay(900L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         ExecutionOutcome("Wi-Fi ${if (wantOn) "ON" else "OFF"}")
                     }
@@ -159,7 +159,7 @@ class MaxActionExecutor(private val context: Context) {
                     }
                     context.startActivity(waIntent)
                     if (acc != null && msg.isNotBlank()) {
-                        delay(1800L)
+                        delay(1400L)
                         withContext(Dispatchers.IO) {
                             acc.executeSingle("Click Send button in WhatsApp chat", brain, 5)
                         }
@@ -167,7 +167,7 @@ class MaxActionExecutor(private val context: Context) {
                     ExecutionOutcome("whatsapp_sent: ${step.target}")
                 } else if (acc != null) {
                     openInstalledApp("WhatsApp")
-                    delay(2400L)
+                    delay(1600L)
                     val res = withContext(Dispatchers.IO) {
                         acc.executeSingle(
                             "In WhatsApp, tap Search, type '${step.target}', open their chat, type '${step.extra}', and tap Send",
@@ -183,7 +183,7 @@ class MaxActionExecutor(private val context: Context) {
 
             "read_screen" -> {
                 if (acc == null) {
-                    ExecutionOutcome("Accessibility band hai", "पहले होम स्क्रीन से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
+                    ExecutionOutcome("Accessibility band hai", "पहले सेटिंग्स से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
                 } else {
                     val rawText = acc.readVisibleScreenText()
                     if (rawText.isBlank()) {
@@ -200,11 +200,11 @@ class MaxActionExecutor(private val context: Context) {
             "brightness" -> {
                 if (acc != null) {
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-                    delay(1000L)
+                    delay(850L)
                     withContext(Dispatchers.Main) {
                         acc.adjustBrightnessBySwipe(step.target)
                     }
-                    delay(500L)
+                    delay(450L)
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 }
                 ExecutionOutcome("brightness_${step.target}")
