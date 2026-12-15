@@ -1,142 +1,320 @@
 package com.vishal.max
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
 
 class MaxService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "max_ai_channel"
+        const val CHANNEL_ID = "max_assistant_channel"
         const val NOTIF_ID = 1001
-        val lastDebugStatus = MutableStateFlow("Ready")
-        var isRunning = false
+        const val ACTION_START_LISTENING = "com.vishal.max.START_LISTENING"
+        const val ACTION_STOP_SERVICE = "com.vishal.max.STOP_SERVICE"
+        const val ACTION_REFRESH_WAKE = "com.vishal.max.REFRESH_WAKE"
+
+        val isServiceRunning = MutableStateFlow(false)
+        val isListeningNow = MutableStateFlow(false)
+        val lastDebugStatus = MutableStateFlow("Instant Active: 'Hey Siri' sun raha hai")
+        val lastUserTranscript = MutableStateFlow("")
+        val lastAssistantReply = MutableStateFlow("")
+
+        var instance: MaxService? = null
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var brain: MaxBrain
     private lateinit var executor: MaxActionExecutor
-    private lateinit var memoryStore: MaxMemoryStore
     private var wakeEngine: WakeWordEngine? = null
-    private var isHandlingCommand = false
+
+    @Volatile
+    private var isProcessingCommand = false
 
     override fun onCreate() {
         super.onCreate()
-        isRunning = true
+        instance = this
         brain = MaxBrain(this)
         executor = MaxActionExecutor(this)
-        memoryStore = MaxMemoryStore(this)
         createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification("Hey AI • Listening for 'Hey Siri'"))
+        startForegroundSafe()
+        isServiceRunning.value = true
 
-        try {
-            wakeEngine = WakeWordEngine(this) {
-                if (!isHandlingCommand) {
-                    handleWakeTriggered()
-                }
-            }
-            wakeEngine?.start()
-        } catch (e: Exception) {
-            lastDebugStatus.value = "Wake error: ${e.message}"
-        }
-    }
-
-    private fun handleWakeTriggered() {
-        isHandlingCommand = true
-        serviceScope.launch {
-            val acc = MaxAccessibilityService.instance
-            try {
-                acc?.showTrustedOverlay(thinking = false)
-                brain.playInstantWakeBeep()
-
-                try {
-                    wakeEngine?.stop()
-                } catch (_: Exception) {
-                }
-
-                val wavBytes = withContext(Dispatchers.IO) {
-                    recordSingleUtteranceWav()
-                }
-
-                if (wavBytes != null) {
-                    acc?.showTrustedOverlay(thinking = true)
-                    val decision = brain.thinkWithGroqAudio(wavBytes, memoryStore.buildRecentContext())
-                    if (decision.action != "silent" && decision.reply.isNotBlank()) {
-                        val outcome = executor.executeDecision(decision, brain)
-                        val finalReply = outcome.spokenOverride ?: decision.reply
-                        memoryStore.saveEntry(decision.userSaid, outcome.actionLog, finalReply)
-                        brain.speakText(finalReply)
-                    }
-                }
-            } finally {
-                acc?.hideTrustedOverlay()
-                isHandlingCommand = false
-                try {
-                    wakeEngine?.start()
-                } catch (_: Exception) {
-                }
+        wakeEngine = WakeWordEngine(this) {
+            serviceScope.launch {
+                handleWakeTriggered()
             }
         }
+        syncWakeEngineWithPrefs()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForegroundSafe()
+        when (intent?.action) {
+            ACTION_STOP_SERVICE -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_START_LISTENING -> {
+                serviceScope.launch {
+                    handleWakeTriggered(playBeep = false)
+                }
+            }
+            else -> {
+                syncWakeEngineWithPrefs()
+            }
+        }
         return START_STICKY
     }
 
-    override fun onDestroy() {
-        isRunning = false
-        try {
-            wakeEngine?.stop()
-        } catch (_: Exception) {
+    fun syncWakeEngineWithPrefs() {
+        val prefs = getSharedPreferences(MaxBrain.PREFS_NAME, Context.MODE_PRIVATE)
+        val wakeEnabled = prefs.getBoolean(MaxBrain.KEY_BACKGROUND_WAKE, true)
+        if (wakeEnabled) {
+            wakeEngine?.resume()
+        } else {
+            wakeEngine?.pause()
+            lastDebugStatus.value = "Background 'Hey Siri' OFF hai"
         }
-        brain.stopSpeaking()
-        MaxAccessibilityService.instance?.hideTrustedOverlay()
-        serviceScope.cancel()
-        super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    private fun startForegroundSafe() {
+        val notif = buildNotification("Hey AI • Listening for 'Hey Siri'")
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+        } catch (_: Exception) {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private suspend fun handleWakeTriggered(playBeep: Boolean = true) {
+        if (isProcessingCommand) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            lastDebugStatus.value = "Mic permission required"
+            return
+        }
+
+        isProcessingCommand = true
+        wakeEngine?.pause()
+        brain.stopSpeaking()
+
+        try {
+            if (playBeep) {
+                brain.playInstantWakeBeep()
+            }
+            isListeningNow.value = true
+            updateNotification("Hey AI • Sun rahi hoon...")
+
+            val wavBytes = recordCommandWav()
+            isListeningNow.value = false
+
+            if (wavBytes != null && wavBytes.size > 3200) {
+                updateNotification("Hey AI • Soch rahi hoon...")
+                val historySnippet = "${lastUserTranscript.value} -> ${lastAssistantReply.value}"
+                val decision = brain.thinkWithGroqAudio(wavBytes, historySnippet)
+
+                if (decision.action != "silent" && decision.userSaid.isNotBlank()) {
+                    lastUserTranscript.value = decision.userSaid
+                    val outcome = executor.executeDecision(decision, brain)
+                    val finalReply = outcome.spokenOverride ?: decision.reply
+                    lastAssistantReply.value = finalReply
+
+                    saveChatHistory(decision.userSaid, outcome.actionLog, finalReply)
+                    brain.speakText(finalReply)
+                }
+            }
+        } finally {
+            isListeningNow.value = false
+            isProcessingCommand = false
+            updateNotification("Hey AI • Listening for 'Hey Siri'")
+            syncWakeEngineWithPrefs()
+        }
+    }
+
+    private fun recordCommandWav(): ByteArray? {
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val recorder = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (_: Exception) {
+            return null
+        }
+
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            return null
+        }
+
+        val pcmOut = ByteArrayOutputStream()
+        val buf = ShortArray(minBuf / 2)
+        var heardSpeech = false
+        var silenceMs = 0L
+        val startTime = System.currentTimeMillis()
+
+        try {
+            recorder.startRecording()
+            while (System.currentTimeMillis() - startTime < 7500L) {
+                val read = recorder.read(buf, 0, buf.size)
+                if (read > 0) {
+                    var maxAmp = 0
+                    val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until read) {
+                        val s = buf[i]
+                        byteBuf.putShort(s)
+                        val a = abs(s.toInt())
+                        if (a > maxAmp) maxAmp = a
+                    }
+                    pcmOut.write(byteBuf.array())
+
+                    val chunkMs = (read * 1000L) / sampleRate
+                    if (maxAmp > 950) {
+                        heardSpeech = true
+                        silenceMs = 0L
+                    } else if (heardSpeech) {
+                        silenceMs += chunkMs
+                        if (silenceMs >= 1150L) break
+                    } else if (System.currentTimeMillis() - startTime > 3800L) {
+                        break
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            try {
+                recorder.stop()
+                recorder.release()
+            } catch (_: Exception) {
+            }
+        }
+
+        if (!heardSpeech) return null
+        return pcmToWav(pcmOut.toByteArray(), sampleRate)
+    }
+
+    private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
+        val totalDataLen = pcmData.size + 36
+        val byteRate = sampleRate * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray())
+            putInt(totalDataLen)
+            put("WAVE".toByteArray())
+            put("fmt ".toByteArray())
+            putInt(16)
+            putShort(1)
+            putShort(1)
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(2)
+            putShort(16)
+            put("data".toByteArray())
+            putInt(pcmData.size)
+        }.array()
+
+        return ByteArrayOutputStream().apply {
+            write(header)
+            write(pcmData)
+        }.toByteArray()
+    }
+
+    private fun saveChatHistory(userSaid: String, actionLog: String, reply: String) {
+        try {
+            val prefs = getSharedPreferences("max_chat_history", Context.MODE_PRIVATE)
+            val old = prefs.getString("entries", "").orEmpty()
+            val ts = java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.ENGLISH)
+                .format(java.util.Date())
+            val entry = "$ts|||$userSaid|||$actionLog|||$reply"
+            val updated = if (old.isBlank()) entry else "$entry\n$old"
+            prefs.edit().putString("entries", updated.lines().take(40).joinToString("\n")).apply()
+        } catch (_: Exception) {
+        }
+    }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Hey AI Background Service",
+                "Hey AI Background Listener",
                 NotificationManager.IMPORTANCE_LOW
             )
             val nm = getSystemService(NotificationManager::class.java)
-            nm?.createNotificationChannel(channel)
+            nm.createNotificationChannel(channel)
         }
     }
 
-    private fun buildNotification(content: String): Notification {
-        val openIntent = Intent(this, MainActivity::class.java)
-        val pendingOpen = PendingIntent.getActivity(
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
             this,
             0,
-            openIntent,
+            Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Hey AI")
-            .setContentText(content)
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentIntent(pendingOpen)
+            .setContentIntent(openIntent)
             .setOngoing(true)
             .build()
     }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    override fun onDestroy() {
+        wakeEngine?.stop()
+        brain.stopSpeaking()
+        isServiceRunning.value = false
+        isListeningNow.value = false
+        instance = null
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
 }
