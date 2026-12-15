@@ -19,9 +19,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -50,6 +53,8 @@ class MaxService : Service() {
     private lateinit var brain: MaxBrain
     private lateinit var executor: MaxActionExecutor
     private var wakeEngine: WakeWordEngine? = null
+    private var overlayController: MaxOverlayController? = null
+    private var speakingAnimJob: Job? = null
 
     @Volatile
     private var isProcessingCommand = false
@@ -63,9 +68,18 @@ class MaxService : Service() {
         startForegroundSafe()
         isServiceRunning.value = true
 
+        overlayController = MaxOverlayController(this) {
+            serviceScope.launch {
+                handleWakeTriggered(playBeep = true)
+            }
+        }.also {
+            it.show()
+            it.updateState(RobotMood.IDLE, "")
+        }
+
         wakeEngine = WakeWordEngine(this) {
             serviceScope.launch {
-                handleWakeTriggered()
+                handleWakeTriggered(playBeep = true)
             }
         }
         syncWakeEngineWithPrefs()
@@ -73,6 +87,7 @@ class MaxService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundSafe()
+        overlayController?.show()
         when (intent?.action) {
             ACTION_STOP_SERVICE -> {
                 stopSelf()
@@ -130,6 +145,7 @@ class MaxService : Service() {
         isProcessingCommand = true
         wakeEngine?.pause()
         brain.stopSpeaking()
+        speakingAnimJob?.cancel()
 
         try {
             if (playBeep) {
@@ -137,30 +153,59 @@ class MaxService : Service() {
             }
             isListeningNow.value = true
             updateNotification("Hey AI • Sun rahi hoon...")
+            overlayController?.show()
+            overlayController?.updateState(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
 
             val wavBytes = recordCommandWav()
             isListeningNow.value = false
 
             if (wavBytes != null && wavBytes.size > 3200) {
                 updateNotification("Hey AI • Soch rahi hoon...")
+                overlayController?.updateState(RobotMood.THINKING, "Soch rahi hoon...", 0.2f)
+
                 val historySnippet = "${lastUserTranscript.value} -> ${lastAssistantReply.value}"
                 val decision = brain.thinkWithGroqAudio(wavBytes, historySnippet)
 
                 if (decision.action != "silent" && decision.userSaid.isNotBlank()) {
                     lastUserTranscript.value = decision.userSaid
-                    val outcome = executor.executeDecision(decision, brain)
+                    overlayController?.updateState(RobotMood.THINKING, decision.userSaid, 0.25f)
+
+                    overlayController?.setPassThrough(true)
+                    val outcome = try {
+                        executor.executeDecision(decision, brain)
+                    } finally {
+                        overlayController?.setPassThrough(false)
+                    }
+
                     val finalReply = outcome.spokenOverride ?: decision.reply
                     lastAssistantReply.value = finalReply
-
                     saveChatHistory(decision.userSaid, outcome.actionLog, finalReply)
+
+                    startSpeakingLipSync(finalReply)
                     brain.speakText(finalReply)
+                    speakingAnimJob?.cancel()
                 }
             }
         } finally {
+            speakingAnimJob?.cancel()
             isListeningNow.value = false
             isProcessingCommand = false
+            overlayController?.updateState(RobotMood.IDLE, "")
             updateNotification("Hey AI • Listening for 'Hey Siri'")
             syncWakeEngineWithPrefs()
+        }
+    }
+
+    private fun startSpeakingLipSync(replyText: String) {
+        speakingAnimJob?.cancel()
+        speakingAnimJob = serviceScope.launch {
+            var step = 0
+            while (isActive) {
+                val amp = if (step % 2 == 0) 0.85f else 0.35f
+                overlayController?.updateState(RobotMood.SPEAKING, replyText, amp)
+                step++
+                delay(120L)
+            }
         }
     }
 
@@ -209,6 +254,13 @@ class MaxService : Service() {
                         if (a > maxAmp) maxAmp = a
                     }
                     pcmOut.write(byteBuf.array())
+
+                    val normAmp = (maxAmp / 12000f).coerceIn(0.15f, 1f)
+                    overlayController?.updateState(
+                        RobotMood.LISTENING,
+                        if (heardSpeech) "Sun rahi hoon..." else "Boliye Boss...",
+                        normAmp
+                    )
 
                     val chunkMs = (read * 1000L) / sampleRate
                     if (maxAmp > 950) {
@@ -307,8 +359,10 @@ class MaxService : Service() {
     }
 
     override fun onDestroy() {
+        speakingAnimJob?.cancel()
         wakeEngine?.stop()
         brain.stopSpeaking()
+        overlayController?.hide()
         isServiceRunning.value = false
         isListeningNow.value = false
         instance = null
