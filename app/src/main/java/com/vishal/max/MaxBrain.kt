@@ -53,6 +53,7 @@ class MaxBrain(private val context: Context) {
         const val KEY_USE_CARTESIA = "use_cartesia_voice"
         const val KEY_USE_NORMAL_CLOUD = "use_normal_cloud_voice"
         const val KEY_BACKGROUND_WAKE = "enable_background_wake"
+        const val PREFERRED_CARTESIA_VOICE_ID = "4459a9a5-69d6-4680-b970-e13dc51845b6"
     }
 
     private val client = OkHttpClient.Builder()
@@ -62,27 +63,16 @@ class MaxBrain(private val context: Context) {
         .build()
 
     private val systemPrompt = """
-तुम Max हो, भारतीय महिला AI Assistant। हमेशा स्त्रीलिंग हिंदी ("कर रही हूँ", "खोल रही हूँ") में 1 छोटे वाक्य में जवाब दो।
-Whisper की सामान्य गलतियाँ सुधारो: "Mammi/kool"->"Mummy/call", "masum sirma"->"Masoom Sharma", "Flight mood"->"Flight mode", "Visal Kumaoht"->"Vishal Kumawat".
-
+तुम Max हो, भारतीय महिला AI Assistant। हमेशा स्त्रीलिंग हिंदी ("कर रही हूँ", "समझ गई") में 1 छोटे वाक्य (15 शब्दों से कम) में जवाब दो।
 सिर्फ़ वैध JSON लौटाओ:
 {"mode":"chat"|"action","reply":"स्त्रीलिंग हिंदी जवाब","steps":[{"action":"...","target":"...","extra":"..."}]}
-
 Actions:
-1. सामान्य बात -> mode="chat", steps=[]
-2. Call -> [{"action":"call","target":"Contact Name","extra":""}]
-3. WhatsApp -> [{"action":"whatsapp","target":"Contact Name","extra":"message text"}]
-4. YouTube चलाना -> [{"action":"youtube_play","target":"song or video query","extra":""}]
-5. Play Store से ऐप डाउनलोड -> [{"action":"playstore_install","target":"App Name","extra":""}]
-6. Setting (Hotspot/Bluetooth/Wi-Fi/Flight mode/Dark mode/Mobile data/Location) -> [{"action":"quick_setting","target":"Setting Name","extra":"on"|"off"}]
-7. किसी अन्य ऐप के अंदर काम -> [{"action":"open_app","target":"App Name","extra":""},{"action":"screen_agent","target":"English goal","extra":""}]
-8. Brightness -> [{"action":"brightness","target":"max"|"up"|"down","extra":""}]
-9. Torch -> [{"action":"torch","target":"on"|"off","extra":""}]
-10. Screen read -> [{"action":"read_screen","target":"","extra":""}]
+- सामान्य सवाल/बातचीत -> mode="chat", steps=[]
+- किसी ऐप के अंदर जटिल काम -> [{"action":"open_app","target":"App Name","extra":""},{"action":"screen_agent","target":"English goal","extra":""}]
+- Screen read -> [{"action":"read_screen","target":"","extra":""}]
 """.trimIndent()
 
     private var mediaPlayer: MediaPlayer? = null
-    private var cachedCartesiaVoiceId: String? = null
 
     private fun getGroqKey(): String {
         val raw = BuildConfig.GROQ_API_KEY.trim()
@@ -170,83 +160,10 @@ Actions:
         return result.take(3)
     }
 
-    private fun resolveLiveCartesiaVoiceId(apiKey: String): String? {
-        cachedCartesiaVoiceId?.let { return it }
-
-        val req = Request.Builder()
-            .url("https://api.cartesia.ai/voices?limit=50")
-            .addHeader("X-API-Key", apiKey)
-            .addHeader("Cartesia-Version", "2025-04-16")
-            .get()
-            .build()
-
-        return try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    MaxService.lastDebugStatus.value = "Cartesia Voices HTTP ${resp.code}"
-                    return null
-                }
-                val raw = resp.body?.string().orEmpty()
-                val arr = if (raw.trim().startsWith("[")) {
-                    JSONArray(raw)
-                } else {
-                    JSONObject(raw).optJSONArray("data") ?: JSONArray()
-                }
-
-                var hindiFemaleId: String? = null
-                var anyHindiId: String? = null
-                var anyFemaleId: String? = null
-                var firstAvailableId: String? = null
-
-                for (i in 0 until arr.length()) {
-                    val v = arr.optJSONObject(i) ?: continue
-                    val id = v.optString("id", "").trim()
-                    if (id.isEmpty()) continue
-                    if (firstAvailableId == null) firstAvailableId = id
-
-                    val lang = v.optString("language", "").lowercase()
-                    val name = v.optString("name", "").lowercase()
-                    val desc = v.optString("description", "").lowercase()
-                    val isFemale = name.contains("female") || name.contains("woman") ||
-                        name.contains("apoorva") || name.contains("palak") ||
-                        name.contains("ananya") || name.contains("priya") ||
-                        name.contains("kavya") || name.contains("maya") ||
-                        desc.contains("female") || desc.contains("woman")
-
-                    if (lang == "hi" && isFemale) {
-                        hindiFemaleId = id
-                        break
-                    }
-                    if (lang == "hi" && anyHindiId == null) {
-                        anyHindiId = id
-                    }
-                    if (isFemale && anyFemaleId == null) {
-                        anyFemaleId = id
-                    }
-                }
-
-                val chosen = hindiFemaleId ?: anyHindiId ?: anyFemaleId ?: firstAvailableId
-                if (chosen != null) {
-                    cachedCartesiaVoiceId = chosen
-                }
-                chosen
-            }
-        } catch (e: Exception) {
-            MaxService.lastDebugStatus.value = "Cartesia List Net: ${e.message}"
-            null
-        }
-    }
-
     private fun fetchCartesiaHindiFemaleAudio(text: String): ByteArray? {
         val apiKey = getCartesiaKey()
         if (apiKey.isBlank()) {
             MaxService.lastDebugStatus.value = "Cartesia API Key missing in APK"
-            return null
-        }
-
-        val voiceId = resolveLiveCartesiaVoiceId(apiKey)
-        if (voiceId.isNullOrBlank()) {
-            MaxService.lastDebugStatus.value = "Cartesia: Koi voice nahi mili"
             return null
         }
 
@@ -255,7 +172,7 @@ Actions:
             put("transcript", text)
             put("voice", JSONObject().apply {
                 put("mode", "id")
-                put("id", voiceId)
+                put("id", PREFERRED_CARTESIA_VOICE_ID)
             })
             put("language", "hi")
             put("output_format", JSONObject().apply {
@@ -282,9 +199,8 @@ Actions:
                         return bytes
                     }
                 } else {
-                    cachedCartesiaVoiceId = null
                     val errBody = resp.body?.string().orEmpty().take(90)
-                    MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}: $errBody"
+                    MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}:$errBody"
                 }
                 null
             }
@@ -416,26 +332,191 @@ Actions:
     }
 
     suspend fun thinkWithTextCommand(commandText: String, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
+        // 1. Instant Offline Local Router (0 API calls, 0 Server Load, < 0.1s)
+        parseLocalInstantCommand(commandText)?.let { return@withContext it }
+
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) {
             return@withContext BrainDecision(commandText, "chat", "", "", "ग्रोक एपीआई की सेट नहीं है।")
         }
 
-        val lower = commandText.lowercase().replace("?", "").trim()
+        return@withContext planWithUniversalBrain(apiKey, commandText, memoryContext)
+    }
+
+    private fun parseLocalInstantCommand(rawInput: String): BrainDecision? {
+        val normalized = rawInput
+            .replace("Mammi", "Mummy", ignoreCase = true)
+            .replace("kool karo", "call karo", ignoreCase = true)
+            .replace("masum sirma", "Masoom Sharma", ignoreCase = true)
+            .replace("Flight mood", "Flight mode", ignoreCase = true)
+            .replace("Aeroplane mood", "Aeroplane mode", ignoreCase = true)
+            .replace("WatsApp", "WhatsApp", ignoreCase = true)
+            .replace("Visal Kumaoht", "Vishal Kumawat", ignoreCase = true)
+            .replace("play gero", "play karo", ignoreCase = true)
+            .replace("play kero", "play karo", ignoreCase = true)
+            .trim()
+
+        val lower = normalized.lowercase().replace("?", "").replace("।", "").replace(".", "").trim()
+
+        // Time / Date
         if (lower.contains("time kya") || lower.contains("kitne baje") || lower.contains("टाइम क्या") || lower.contains("कितने बजे")) {
             val now = Date()
             val timeStr = SimpleDateFormat("hh:mm a", Locale("hi", "IN")).format(now)
             val dateStr = SimpleDateFormat("EEEE, d MMMM", Locale("hi", "IN")).format(now)
-            return@withContext BrainDecision(commandText, "chat", "", "", "अभी $timeStr बज रहे हैं और आज $dateStr है।")
-        }
-        if (lower.contains("battery") || lower.contains("बैटरी")) {
-            return@withContext BrainDecision(commandText, "chat", "", "", getBatteryReport())
-        }
-        if (lower.contains("storage") || lower.contains("स्टोरेज")) {
-            return@withContext BrainDecision(commandText, "chat", "", "", getStorageReport())
+            return BrainDecision(normalized, "chat", "", "", "अभी $timeStr बज रहे हैं और आज $dateStr है।")
         }
 
-        return@withContext planWithUniversalBrain(apiKey, commandText, memoryContext)
+        // Battery & Storage
+        if (lower.contains("battery") || lower.contains("बैटरी")) {
+            return BrainDecision(normalized, "chat", "", "", getBatteryReport())
+        }
+        if (lower.contains("storage") || lower.contains("स्टोरेज")) {
+            return BrainDecision(normalized, "chat", "", "", getStorageReport())
+        }
+
+        // Screen Read
+        if (lower.contains("screen padho") || lower.contains("screen read") || lower.contains("स्क्रीन पढ़ो") || lower.contains("kya likha hai")) {
+            return BrainDecision(normalized, "read_screen", "", "", "स्क्रीन पढ़ रही हूँ।", listOf(BrainStep("read_screen", "", "")))
+        }
+
+        // Torch
+        if (lower.contains("torch") || lower.contains("flashlight") || lower.contains("टॉर्च") || lower.contains("फ्लैशलाइट")) {
+            val state = if (lower.contains("off") || lower.contains("band") || lower.contains("बंद")) "off" else "on"
+            val msg = if (state == "on") "टॉर्च चालू कर रही हूँ।" else "टॉर्च बंद कर रही हूँ।"
+            return BrainDecision(normalized, "torch", state, "", msg, listOf(BrainStep("torch", state, "")))
+        }
+
+        // Brightness
+        if (lower.contains("brightness") || lower.contains("ब्राइटनेस")) {
+            val mode = when {
+                lower.contains("full") || lower.contains("max") || lower.contains("zyada") || lower.contains("फुल") -> "max"
+                lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("कम") -> "down"
+                else -> "up"
+            }
+            return BrainDecision(normalized, "brightness", mode, "", "ब्राइटनेस बदल रही हूँ।", listOf(BrainStep("brightness", mode, "")))
+        }
+
+        // Quick Settings: Bluetooth, Wi-Fi, Hotspot, Flight/Aeroplane Mode, Dark Mode, Location
+        val isOff = lower.contains("off") || lower.contains("band") || lower.contains("बंद")
+        val stateWord = if (isOff) "off" else "on"
+        val stateHindi = if (isOff) "बंद" else "चालू"
+        val settingMap = listOf(
+            "bluetooth" to "Bluetooth",
+            "ब्लूटूथ" to "Bluetooth",
+            "wi-fi" to "Wi-Fi",
+            "wifi" to "Wi-Fi",
+            "वाईफाई" to "Wi-Fi",
+            "hotspot" to "Hotspot",
+            "हॉटस्पॉट" to "Hotspot",
+            "flight mode" to "Flight mode",
+            "aeroplane mode" to "Flight mode",
+            "airplane mode" to "Flight mode",
+            "फ्लाइट मोड" to "Flight mode",
+            "dark mode" to "Dark mode",
+            "location" to "Location"
+        )
+        for ((key, canonical) in settingMap) {
+            if (lower.contains(key)) {
+                return BrainDecision(
+                    normalized,
+                    "quick_setting",
+                    canonical,
+                    stateWord,
+                    "$canonical$stateHindi कर रही हूँ।",
+                    listOf(BrainStep("quick_setting", canonical, stateWord))
+                )
+            }
+        }
+
+        // Direct Call: "<Name> ko call karo" or "call <Name>"
+        if (lower.contains("call karo") || lower.contains("call lagao") || lower.contains("कॉल करो") || lower.startsWith("call ")) {
+            val contact = normalized
+                .replace(Regex("(?i)(ko call karo|ko call lagao|को कॉल करो|call karo|call lagao|^call\\s+)"), "")
+                .trim()
+            if (contact.isNotEmpty()) {
+                return BrainDecision(
+                    normalized,
+                    "call",
+                    contact,
+                    "",
+                    "$contact को कॉल कर रही हूँ।",
+                    listOf(BrainStep("call", contact, ""))
+                )
+            }
+        }
+
+        // Direct WhatsApp: "WhatsApp par <Name> ko <Msg> bhejo"
+        if (lower.contains("whatsapp") && (lower.contains("bhejo") || lower.contains("send") || lower.contains("message") || lower.contains("भेजो"))) {
+            val regex = Regex("(?i)whatsapp\\s+(?:par|pe|mein|se)?\\s*(.+?)\\s+(?:ko|को)\\s+(.+?)\\s+(?:bhejo|send karo|message bhejo|भेजो)$")
+            val match = regex.find(normalized)
+            if (match != null) {
+                val contact = match.groupValues[1].trim()
+                val msg = match.groupValues[2].replace(Regex("(?i)^(ka message|message)\\s+"), "").trim()
+                if (contact.isNotEmpty() && msg.isNotEmpty()) {
+                    return BrainDecision(
+                        normalized,
+                        "whatsapp",
+                        contact,
+                        msg,
+                        "$contact को WhatsApp पर मैसेज भेज रही हूँ।",
+                        listOf(BrainStep("whatsapp", contact, msg))
+                    )
+                }
+            }
+        }
+
+        // Direct YouTube Play: "YouTube par <Query> play/chalao karo"
+        if (lower.contains("youtube") && (lower.contains("play") || lower.contains("chalao") || lower.contains("sunao") || lower.contains("search"))) {
+            val query = normalized
+                .replace(Regex("(?i)(youtube\\s+(?:par|pe|mein)?|play karo|chalao|sunao|search karo)"), "")
+                .trim()
+            if (query.isNotEmpty()) {
+                return BrainDecision(
+                    normalized,
+                    "youtube_play",
+                    query,
+                    "",
+                    "YouTube पर $query चला रही हूँ।",
+                    listOf(BrainStep("youtube_play", query, ""))
+                )
+            }
+        }
+
+        // Direct Play Store Install: "Play Store se <App> download/install karo"
+        if (lower.contains("play store") && (lower.contains("download") || lower.contains("install"))) {
+            val appName = normalized
+                .replace(Regex("(?i)(play\\s*store\\s*(?:se|par|mein)?|download karo|install karo|download|install)"), "")
+                .trim()
+            if (appName.isNotEmpty()) {
+                return BrainDecision(
+                    normalized,
+                    "playstore_install",
+                    appName,
+                    "",
+                    "Play Store से $appName डाउनलोड कर रही हूँ।",
+                    listOf(BrainStep("playstore_install", appName, ""))
+                )
+            }
+        }
+
+        // Direct Open App: "<App> kholo / open karo"
+        if (lower.endsWith("kholo") || lower.endsWith("open karo") || lower.startsWith("open ")) {
+            val appName = normalized
+                .replace(Regex("(?i)(kholo|open karo|खोलो|^open\\s+)"), "")
+                .trim()
+            if (appName.isNotEmpty() && appName.split(" ").size <= 3) {
+                return BrainDecision(
+                    normalized,
+                    "open_app",
+                    appName,
+                    "",
+                    "$appName खोल रही हूँ।",
+                    listOf(BrainStep("open_app", appName, ""))
+                )
+            }
+        }
+
+        return null
     }
 
     private fun getBatteryReport(): String {
@@ -498,7 +579,7 @@ Actions:
                 if (memoryContext.isNotBlank()) {
                     put(JSONObject().apply {
                         put("role", "user")
-                        put("content", "संदर्भ: ${memoryContext.takeLast(140)}")
+                        put("content", "संदर्भ: ${memoryContext.takeLast(120)}")
                     })
                 }
                 put(JSONObject().apply {
@@ -511,12 +592,12 @@ Actions:
                 put("model", modelName)
                 put("messages", messages)
                 put("temperature", 0.2)
-                put("max_tokens", 240)
+                put("max_tokens", 200)
             }
 
             val req = Request.Builder()
                 .url(chatUrl)
-                 .addHeader("Authorization", "Bearer $apiKey")
+                .addHeader("Authorization", "Bearer $apiKey")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
@@ -524,9 +605,6 @@ Actions:
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         lastErrCode = resp.code
-                        if (resp.code == 429 || resp.code == 503 || resp.code == 502) {
-                            Thread.sleep(600L)
-                        }
                     } else {
                         val raw = resp.body?.string().orEmpty()
                         val content = JSONObject(raw).optJSONArray("choices")
@@ -555,7 +633,7 @@ Actions:
                                     val act = s.optString("action", "").trim()
                                     var tgt = s.optString("target", "").trim()
                                     val ext = s.optString("extra", "").trim()
-                                    if (act == "screen_agent" && (tgt.isBlank() || tgt.contains("Clear English goal", ignoreCase = true))) {
+                                    if (act == "screen_agent" && tgt.isBlank()) {
                                         tgt = "Complete user request: $transcript"
                                     }
                                     if (act.isNotEmpty()) {
@@ -582,10 +660,10 @@ Actions:
             }
         }
 
-        val errReply = if (lastErrCode == 429 || lastErrCode == 503) {
-            "अभी सर्वर पर थोड़ा ज़्यादा लोड है, दो सेकंड रुक कर फिर बोलिए ना।"
+        val errReply = if (lastErrCode == 429) {
+            "ग्रोक की आज की फ्री लिमिट भर गई है, लेकिन कॉल, व्हाट्सऐप, यूट्यूब और सेटिंग्स अभी भी सीधे चलेंगे।"
         } else {
-            "ओह! लगता है मुझसे कुछ गलती हो गई। एक बार फिर कोशिश करती हूँ, आप दोबारा बताइए ना!"
+            "ओह! एक बार फिर से बोलिए ना, मैं सुन रही हूँ।"
         }
         return BrainDecision(transcript, "chat", "", "", errReply)
     }
@@ -688,9 +766,6 @@ Actions:
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         lastCode = resp.code
-                        if (resp.code == 429 || resp.code == 503 || resp.code == 502) {
-                            Thread.sleep(650L)
-                        }
                     } else {
                         val raw = resp.body?.string().orEmpty()
                         val content = JSONObject(raw).optJSONArray("choices")
@@ -780,7 +855,7 @@ Actions:
             .addFormDataPart("model", "whisper-large-v3-turbo")
             .addFormDataPart(
                 "prompt",
-                "Mummy ko call karo, Papa ji ko call karo, Flight mode on karo, YouTube par Masoom Sharma ke song play karo, Play Store se Google TV download karo, WhatsApp par Vishal Kumawat ko hello bhejo, Pinterest se black screen wallpaper download karo."
+                "Mummy ko call karo, Papa ji ko call karo, Flight mode on karo, Bluetooth on karo, YouTube par Masoom Sharma ke song play karo, Play Store se Google TV download karo, WhatsApp par Vishal Kumawat ko hello bhejo."
             )
             .build()
 
