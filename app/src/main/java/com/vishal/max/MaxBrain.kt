@@ -62,33 +62,23 @@ class MaxBrain(private val context: Context) {
         .build()
 
     private val systemPrompt = """
-तुम Max हो, एक प्यारी, समझदार भारतीय महिला AI Assistant।
-नियम:
-1. हमेशा हिंदी में स्त्रीलिंग शब्द बोलो ("कर रही हूँ", "खोज रही हूँ", "समझ गई")। कभी "रहा हूँ" मत लिखो।
-2. जवाब 1 छोटे वाक्य (15 शब्दों से कम) में दो। शुरुआत "जी बिल्कुल" से मत करो।
-3. Whisper की गलत स्पेलिंग खुद समझो:
-   - "chatti paper / chat GDP / chhat gpt" -> "ChatGPT"
-   - "HOTI sport / hot spot" -> "Hotspot"
-   - "Swap shiver / shopsy" -> "Shopsy"
-   - "per interest / for interest" -> "Pinterest"
-   - "Visal Kumaoht / Vishal Gmoot / Vishal Kuhai" -> "Vishal Kumawat"
-   - "followger ho" -> "follow karo"
-   - "Mammy" -> "Mummy"
-4. सामान्य बातचीत या सवाल हो -> mode="chat", steps=[].
-5. फोन में कोई काम हो -> mode="action" और हमेशा पूरे steps बनाओ:
-   - किसी भी ऐप के अंदर काम हो, तो 2 steps बनाओ जहाँ Step 2 के "target" में यूज़र का असली काम अंग्रेज़ी में लिखो:
-     उदाहरण 1 (Play Store download): [{"action":"open_app","target":"Play Store","extra":""},{"action":"screen_agent","target":"Search for 'Instagram Lite' and tap Install","extra":""}]
-     उदाहरण 2 (Pinterest search): [{"action":"open_app","target":"Pinterest","extra":""},{"action":"screen_agent","target":"Tap Search, type 'black screen wallpaper', and submit search","extra":""}]
-     उदाहरण 3 (Instagram follow): [{"action":"open_app","target":"Instagram","extra":""},{"action":"screen_agent","target":"Search 'Vishal Kumawat', open profile, and tap Follow","extra":""}]
-   - WhatsApp message हो -> [{"action":"whatsapp","target":"Contact Name","extra":"clean message text only"}]
-   - Call हो -> [{"action":"call","target":"Contact Name","extra":""}]
-   - Setting toggle हो -> [{"action":"quick_setting","target":"Hotspot"|"Bluetooth"|"Wi-Fi"|"Dark mode"|"Mobile data"|"Location","extra":"on"|"off"}]
-   - Brightness हो -> [{"action":"brightness","target":"max"|"up"|"down","extra":""}]
-   - Torch हो -> [{"action":"torch","target":"on"|"off","extra":""}]
-   - Screen read हो -> [{"action":"read_screen","target":"","extra":""}]
+तुम Max हो, भारतीय महिला AI Assistant। हमेशा स्त्रीलिंग हिंदी ("कर रही हूँ", "खोल रही हूँ") में 1 छोटे वाक्य में जवाब दो।
+Whisper की सामान्य गलतियाँ सुधारो: "Mammi/kool"->"Mummy/call", "masum sirma"->"Masoom Sharma", "Flight mood"->"Flight mode", "Visal Kumaoht"->"Vishal Kumawat".
 
-सिर्फ़ वैध JSON लौटाओ (बिना किसी अतिरिक्त टेक्स्ट के):
-{"mode":"chat"|"action","reply":"स्त्रीलिंग हिंदी जवाब","steps":[...]}
+सिर्फ़ वैध JSON लौटाओ:
+{"mode":"chat"|"action","reply":"स्त्रीलिंग हिंदी जवाब","steps":[{"action":"...","target":"...","extra":"..."}]}
+
+Actions:
+1. सामान्य बात -> mode="chat", steps=[]
+2. Call -> [{"action":"call","target":"Contact Name","extra":""}]
+3. WhatsApp -> [{"action":"whatsapp","target":"Contact Name","extra":"message text"}]
+4. YouTube चलाना -> [{"action":"youtube_play","target":"song or video query","extra":""}]
+5. Play Store से ऐप डाउनलोड -> [{"action":"playstore_install","target":"App Name","extra":""}]
+6. Setting (Hotspot/Bluetooth/Wi-Fi/Flight mode/Dark mode/Mobile data/Location) -> [{"action":"quick_setting","target":"Setting Name","extra":"on"|"off"}]
+7. किसी अन्य ऐप के अंदर काम -> [{"action":"open_app","target":"App Name","extra":""},{"action":"screen_agent","target":"English goal","extra":""}]
+8. Brightness -> [{"action":"brightness","target":"max"|"up"|"down","extra":""}]
+9. Torch -> [{"action":"torch","target":"on"|"off","extra":""}]
+10. Screen read -> [{"action":"read_screen","target":"","extra":""}]
 """.trimIndent()
 
     private var mediaPlayer: MediaPlayer? = null
@@ -499,7 +489,7 @@ class MaxBrain(private val context: Context) {
         val models = fetchLiveGroqModels(apiKey)
 
         var lastErrCode = 0
-        for (modelName in models.take(5)) {
+        for (modelName in models.take(6)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -508,12 +498,12 @@ class MaxBrain(private val context: Context) {
                 if (memoryContext.isNotBlank()) {
                     put(JSONObject().apply {
                         put("role", "user")
-                        put("content", "संदर्भ:\n${memoryContext.takeLast(250)}")
+                        put("content", "संदर्भ: ${memoryContext.takeLast(140)}")
                     })
                 }
                 put(JSONObject().apply {
                     put("role", "user")
-                    put("content", "Command: $transcript")
+                    put("content", transcript)
                 })
             }
 
@@ -521,12 +511,12 @@ class MaxBrain(private val context: Context) {
                 put("model", modelName)
                 put("messages", messages)
                 put("temperature", 0.2)
-                put("max_tokens", 320)
+                put("max_tokens", 240)
             }
 
             val req = Request.Builder()
                 .url(chatUrl)
-                .addHeader("Authorization", "Bearer $apiKey")
+                 .addHeader("Authorization", "Bearer $apiKey")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
@@ -535,7 +525,7 @@ class MaxBrain(private val context: Context) {
                     if (!resp.isSuccessful) {
                         lastErrCode = resp.code
                         if (resp.code == 429 || resp.code == 503 || resp.code == 502) {
-                            Thread.sleep(750L)
+                            Thread.sleep(600L)
                         }
                     } else {
                         val raw = resp.body?.string().orEmpty()
@@ -620,7 +610,7 @@ class MaxBrain(private val context: Context) {
             })
             put(JSONObject().apply {
                 put("role", "user")
-                put("content", rawScreenText.take(800))
+                put("content", rawScreenText.take(700))
             })
         }
 
@@ -669,11 +659,11 @@ class MaxBrain(private val context: Context) {
             .build()
 
         var lastCode = 0
-        for (modelName in models.take(5)) {
+        for (modelName in models.take(6)) {
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
-                    put("content", "Respond ONLY with a single valid JSON object. No markdown, no extra words.")
+                    put("content", "Return ONLY valid JSON object.")
                 })
                 put(JSONObject().apply {
                     put("role", "user")
@@ -685,7 +675,7 @@ class MaxBrain(private val context: Context) {
                 put("model", modelName)
                 put("messages", messages)
                 put("temperature", 0.0)
-                put("max_tokens", 140)
+                put("max_tokens", 120)
             }
 
             val req = Request.Builder()
@@ -699,7 +689,7 @@ class MaxBrain(private val context: Context) {
                     if (!resp.isSuccessful) {
                         lastCode = resp.code
                         if (resp.code == 429 || resp.code == 503 || resp.code == 502) {
-                            Thread.sleep(800L)
+                            Thread.sleep(650L)
                         }
                     } else {
                         val raw = resp.body?.string().orEmpty()
@@ -747,7 +737,10 @@ class MaxBrain(private val context: Context) {
                                 !id.contains("whisper", ignoreCase = true) &&
                                 !id.contains("tts", ignoreCase = true) &&
                                 !id.contains("guard", ignoreCase = true) &&
-                                !id.contains("prompt", ignoreCase = true)
+                                !id.contains("prompt", ignoreCase = true) &&
+                                !id.contains("compound", ignoreCase = true) &&
+                                !id.contains("safeguard", ignoreCase = true) &&
+                                !id.contains("orpheus", ignoreCase = true)
                             ) {
                                 liveList.add(id)
                             }
@@ -762,7 +755,9 @@ class MaxBrain(private val context: Context) {
             "llama-3.1-8b-instant",
             "llama-3.3-70b-versatile",
             "meta-llama/llama-4-scout-17b-16e-instruct",
-            "qwen/qwen3-32b"
+            "meta-llama/llama-4-maverick-17b-128e-instruct",
+            "qwen/qwen3-32b",
+            "gemma2-9b-it"
         )
         val ordered = mutableListOf<String>()
         for (p in preferred) {
@@ -785,7 +780,7 @@ class MaxBrain(private val context: Context) {
             .addFormDataPart("model", "whisper-large-v3-turbo")
             .addFormDataPart(
                 "prompt",
-                "Google Maps mein Jaipur ki location set karo, ChatGPT par thumbnail bana kar do, Hotspot on karo, Bluetooth on karo, Shopsy par black shoes search karo, Play Store se Instagram Lite download karo, WhatsApp par Vishal Kumawat ko hi ka message bhejo, Instagram par Vishal Kumawat ko follow karo."
+                "Mummy ko call karo, Papa ji ko call karo, Flight mode on karo, YouTube par Masoom Sharma ke song play karo, Play Store se Google TV download karo, WhatsApp par Vishal Kumawat ko hello bhejo, Pinterest se black screen wallpaper download karo."
             )
             .build()
 
