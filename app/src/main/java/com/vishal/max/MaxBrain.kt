@@ -52,6 +52,7 @@ class MaxBrain(private val context: Context) {
         const val PREFS_NAME = "max_voice_prefs"
         const val KEY_USE_CARTESIA = "use_cartesia_voice"
         const val KEY_USE_NORMAL_CLOUD = "use_normal_cloud_voice"
+        const val KEY_BACKGROUND_WAKE = "enable_background_wake"
     }
 
     private val client = OkHttpClient.Builder()
@@ -151,7 +152,7 @@ class MaxBrain(private val context: Context) {
             }
 
             if (audioBytes != null && audioBytes.size > 300) {
-                playAudioBytes(audioBytes, if (useCartesia) "max_cartesia.wav" else "max_normal.mp3")
+                playAudioBytes(audioBytes, if (useCartesia) "max_cartesia.mp3" else "max_normal.mp3")
             }
         }
     }
@@ -177,45 +178,57 @@ class MaxBrain(private val context: Context) {
     private fun fetchCartesiaHindiFemaleAudio(text: String): ByteArray? {
         val apiKey = getCartesiaKey()
         if (apiKey.isBlank()) {
-            MaxService.lastDebugStatus.value = "Cartesia API key missing"
+            MaxService.lastDebugStatus.value = "Cartesia API Key missing in GitHub Secrets"
             return null
         }
 
-        val payload = JSONObject().apply {
-            put("model_id", "sonic-3")
-            put("transcript", text)
-            put("voice", JSONObject().apply {
-                put("mode", "id")
-                put("id", "95d51f79-c397-46f9-b49a-23763d3eaa2d")
-            })
-            put("language", "hi")
-            put("output_format", JSONObject().apply {
-                put("container", "wav")
-                put("encoding", "pcm_s16le")
-                put("sample_rate", 24000)
-            })
-        }
+        val voiceIds = listOf(
+            "95d51f79-c397-46f9-b49a-23763d3eaa2d",
+            "28ca2041-5dda-42df-8123-f58ea9c3da00"
+        )
 
-        val req = Request.Builder()
-            .url("https://api.cartesia.ai/tts/bytes")
-            .addHeader("X-API-Key", apiKey)
-            .addHeader("Cartesia-Version", "2025-04-16")
-            .addHeader("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        return try {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}"
-                    return null
-                }
-                resp.body?.bytes()
+        for (vId in voiceIds) {
+            val payload = JSONObject().apply {
+                put("model_id", "sonic-3")
+                put("transcript", text)
+                put("voice", JSONObject().apply {
+                    put("mode", "id")
+                    put("id", vId)
+                })
+                put("language", "hi")
+                put("output_format", JSONObject().apply {
+                    put("container", "mp3")
+                    put("bit_rate", 128000)
+                    put("sample_rate", 44100)
+                })
             }
-        } catch (e: Exception) {
-            MaxService.lastDebugStatus.value = "Cartesia Net: ${e.message}"
-            null
+
+            val req = Request.Builder()
+                .url("https://api.cartesia.ai/tts/bytes")
+                .addHeader("X-API-Key", apiKey)
+                .addHeader("Cartesia-Version", "2025-04-16")
+                .addHeader("Content-Type", "application/json")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.size > 300) {
+                            MaxService.lastDebugStatus.value = "Cartesia Voice Active"
+                            return bytes
+                        }
+                    } else {
+                        val errBody = resp.body?.string().orEmpty().take(90)
+                        MaxService.lastDebugStatus.value = "Cartesia Error ${resp.code}: $errBody"
+                    }
+                }
+            } catch (e: Exception) {
+                MaxService.lastDebugStatus.value = "Cartesia Network Error: ${e.message}"
+            }
         }
+        return null
     }
 
     private fun fetchAditiIndianFemaleMp3(text: String): ByteArray? {
