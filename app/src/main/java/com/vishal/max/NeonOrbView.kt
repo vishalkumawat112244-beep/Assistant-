@@ -17,23 +17,20 @@ class NeonOrbView(context: Context) : View(context) {
 
     var stateMode: Int = 0 // 0 = idle, 1 = listening, 2 = thinking/speaking
 
-    private val outerGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
 
-    private val sphereFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val baseSpherePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
 
-    private val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+    private val blobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
-    private val coreRibbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        color = Color.argb(220, 255, 255, 255)
+    private val glassSpecPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
 
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -41,14 +38,13 @@ class NeonOrbView(context: Context) : View(context) {
     }
 
     private val clipPath = Path()
-    private val ribbonPath = Path()
 
-    private val neonColors = intArrayOf(
-        Color.parseColor("#00E5FF"),
-        Color.parseColor("#7C4DFF"),
-        Color.parseColor("#FF4081"),
-        Color.parseColor("#536DFE"),
-        Color.parseColor("#00E5FF")
+    private val rimColors = intArrayOf(
+        Color.parseColor("#C084FC"),
+        Color.parseColor("#38BDF8"),
+        Color.parseColor("#F472B6"),
+        Color.parseColor("#818CF8"),
+        Color.parseColor("#C084FC")
     )
 
     override fun onDraw(canvas: Canvas) {
@@ -63,115 +59,129 @@ class NeonOrbView(context: Context) : View(context) {
         val t = (System.currentTimeMillis() % 100000L) / 1000f
 
         val pulse = when (stateMode) {
-            1 -> 1.0f + 0.06f * sin(t * 6.5f)
-            2 -> 1.0f + 0.08f * sin(t * 8.5f)
-            else -> 1.0f + 0.025f * sin(t * 2.5f)
+            1 -> 1.0f + 0.055f * sin(t * 6.0f)
+            2 -> 1.0f + 0.075f * sin(t * 8.0f)
+            else -> 1.0f + 0.02f * sin(t * 2.2f)
         }
-        val baseRadius = (minOf(w, h) * 0.34f) * pulse
+        val radius = (minOf(w, h) * 0.36f) * pulse
 
-        // Outer cosmic purple-cyan halo
-        outerGlowPaint.shader = RadialGradient(
+        // Soft ambient cosmic halo behind sphere
+        auraPaint.shader = RadialGradient(
             cx,
             cy,
-            baseRadius * 1.48f,
+            radius * 1.55f,
             intArrayOf(
-                Color.argb(135, 124, 77, 255),
-                Color.argb(75, 0, 229, 255),
-                Color.argb(0, 10, 8, 24)
+                Color.argb(115, 168, 85, 247),
+                Color.argb(55, 56, 189, 248),
+                Color.TRANSPARENT
             ),
             floatArrayOf(0.45f, 0.75f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, baseRadius * 1.48f, outerGlowPaint)
+        canvas.drawCircle(cx, cy, radius * 1.55f, auraPaint)
 
-        // Deep glass sphere base
-        sphereFillPaint.shader = RadialGradient(
-            cx - baseRadius * 0.25f,
-            cy - baseRadius * 0.25f,
-            baseRadius * 1.2f,
+        // Deep obsidian-violet glass base
+        baseSpherePaint.shader = RadialGradient(
+            cx,
+            cy,
+            radius,
             intArrayOf(
-                Color.parseColor("#2A1859"),
-                Color.parseColor("#130B2E"),
-                Color.parseColor("#080514")
+                Color.parseColor("#1E1238"),
+                Color.parseColor("#0D081D"),
+                Color.parseColor("#05030C")
             ),
-            floatArrayOf(0f, 0.65f, 1f),
+            floatArrayOf(0f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawCircle(cx, cy, baseRadius, sphereFillPaint)
+        canvas.drawCircle(cx, cy, radius, baseSpherePaint)
 
-        // Clip inside orb for swirling 3D Siri energy waves
+        // Clip inside sphere for smooth plasma clouds
         canvas.save()
         clipPath.reset()
-        clipPath.addCircle(cx, cy, baseRadius * 0.96f, Path.Direction.CW)
+        clipPath.addCircle(cx, cy, radius * 0.97f, Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        val sweep = SweepGradient(cx, cy, neonColors, null)
         val speed = when (stateMode) {
-            1 -> 4.6f
-            2 -> 6.4f
-            else -> 2.4f
-        }
-        val ampFactor = when (stateMode) {
-            1 -> 0.44f
-            2 -> 0.52f
-            else -> 0.32f
+            1 -> 2.6f
+            2 -> 3.8f
+            else -> 1.2f
         }
 
-        for (layer in 0 until 4) {
-            ribbonPath.reset()
-            val tiltAngle = (layer * 38f) + (t * 22f * if (layer % 2 == 0) 1f else -1f)
-            canvas.save()
-            canvas.rotate(tiltAngle, cx, cy)
+        // Plasma Blob 1: Cyan-Blue energy cloud
+        val b1x = cx + cos(t * speed).toFloat() * (radius * 0.32f)
+        val b1y = cy + sin(t * speed * 0.9f).toFloat() * (radius * 0.28f)
+        blobPaint.shader = RadialGradient(
+            b1x,
+            b1y,
+            radius * 0.78f,
+            intArrayOf(
+                Color.argb(215, 56, 189, 248),
+                Color.argb(95, 59, 130, 246),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(b1x, b1y, radius * 0.78f, blobPaint)
 
-            val span = baseRadius * 2.1f
-            val startX = cx - span * 0.5f
-            val freq = 1.6f + layer * 0.35f
-            val phase = t * speed + layer * 1.3f
-            val maxAmp = baseRadius * ampFactor * (1f - layer * 0.14f)
+        // Plasma Blob 2: Magenta-Purple energy cloud
+        val b2x = cx + cos(t * speed * 0.85f + 2.1f).toFloat() * (radius * 0.34f)
+        val b2y = cy + sin(t * speed * 1.1f + 1.4f).toFloat() * (radius * 0.30f)
+        blobPaint.shader = RadialGradient(
+            b2x,
+            b2y,
+            radius * 0.82f,
+            intArrayOf(
+                Color.argb(220, 192, 132, 252),
+                Color.argb(110, 236, 72, 153),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(b2x, b2y, radius * 0.82f, blobPaint)
 
-            var i = 0
-            while (i <= 56) {
-                val r = i / 56f
-                val x = startX + r * span
-                val env = sin(r * PI).toFloat()
-                val y = cy + sin(r * freq * 2f * PI + phase).toFloat() * maxAmp * env
-                if (i == 0) ribbonPath.moveTo(x, y) else ribbonPath.lineTo(x, y)
-                i++
-            }
+        // Plasma Blob 3: Deep Indigo core swirl
+        val b3x = cx + sin(t * speed * 1.2f + 4.0f).toFloat() * (radius * 0.25f)
+        val b3y = cy + cos(t * speed * 0.8f + 3.2f).toFloat() * (radius * 0.25f)
+        blobPaint.shader = RadialGradient(
+            b3x,
+            b3y,
+            radius * 0.65f,
+            intArrayOf(
+                Color.argb(180, 244, 114, 182),
+                Color.TRANSPARENT
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(b3x, b3y, radius * 0.65f, blobPaint)
 
-            ribbonPaint.shader = sweep
-            ribbonPaint.strokeWidth = (10f - layer * 1.8f) * d
-            ribbonPaint.alpha = 165 - layer * 25
-            canvas.drawPath(ribbonPath, ribbonPaint)
+        // Top glossy 3D glass reflection arc
+        glassSpecPaint.shader = RadialGradient(
+            cx - radius * 0.28f,
+            cy - radius * 0.36f,
+            radius * 0.68f,
+            intArrayOf(
+                Color.argb(150, 255, 255, 255),
+                Color.argb(35, 255, 255, 255),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, 0.45f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx - radius * 0.28f, cy - radius * 0.36f, radius * 0.68f, glassSpecPaint)
 
-            if (layer < 2) {
-                coreRibbonPaint.strokeWidth = (2.2f - layer * 0.7f) * d
-                canvas.drawPath(ribbonPath, coreRibbonPaint)
-            }
-            canvas.restore()
-        }
-
-        // Inner top-left specular highlight
-        val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                cx - baseRadius * 0.32f,
-                cy - baseRadius * 0.35f,
-                baseRadius * 0.55f,
-                intArrayOf(Color.argb(120, 255, 255, 255), Color.TRANSPARENT),
-                null,
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawCircle(cx - baseRadius * 0.32f, cy - baseRadius * 0.35f, baseRadius * 0.55f, highlightPaint)
         canvas.restore()
 
-        // Glowing rotating neon rim
+        // Thin luminous glass rim
+        val sweep = SweepGradient(cx, cy, rimColors, null)
         canvas.save()
-        canvas.rotate((t * 60f) % 360f, cx, cy)
+        canvas.rotate((t * 45f) % 360f, cx, cy)
         rimPaint.shader = sweep
-        rimPaint.strokeWidth = 3.0f * d
-        rimPaint.alpha = 235
-        canvas.drawCircle(cx, cy, baseRadius, rimPaint)
+        rimPaint.strokeWidth = 2.2f * d
+        rimPaint.alpha = 215
+        canvas.drawCircle(cx, cy, radius, rimPaint)
         canvas.restore()
 
         postInvalidateOnAnimation()
