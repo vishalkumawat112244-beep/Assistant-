@@ -141,13 +141,17 @@ class MaxBrain(private val context: Context) {
         val useCartesia = prefs.getBoolean(KEY_USE_CARTESIA, true)
         val useNormal = prefs.getBoolean(KEY_USE_NORMAL_CLOUD, false)
 
-        if (!useCartesia && !useNormal) return@withContext
+        if (!useCartesia && !useNormal) {
+            MaxService.lastDebugStatus.value = "Dono Voice Toggles OFF hain"
+            return@withContext
+        }
 
         val chunks = splitIntoShortChunks(clean)
         for (chunk in chunks) {
             val audioBytes: ByteArray? = if (useCartesia) {
                 fetchCartesiaHindiFemaleAudio(chunk)
             } else {
+                MaxService.lastDebugStatus.value = "Normal Cloud Voice Active"
                 fetchAditiIndianFemaleMp3(chunk) ?: fetchGoogleTranslateHindiMp3(chunk)
             }
 
@@ -178,7 +182,7 @@ class MaxBrain(private val context: Context) {
     private fun fetchCartesiaHindiFemaleAudio(text: String): ByteArray? {
         val apiKey = getCartesiaKey()
         if (apiKey.isBlank()) {
-            MaxService.lastDebugStatus.value = "Cartesia API Key missing in GitHub Secrets"
+            MaxService.lastDebugStatus.value = "Cartesia API Key missing in APK"
             return null
         }
 
@@ -216,16 +220,16 @@ class MaxBrain(private val context: Context) {
                     if (resp.isSuccessful) {
                         val bytes = resp.body?.bytes()
                         if (bytes != null && bytes.size > 300) {
-                            MaxService.lastDebugStatus.value = "Cartesia Voice Active"
+                            MaxService.lastDebugStatus.value = "Cartesia Voice Active (${bytes.size}B)"
                             return bytes
                         }
                     } else {
                         val errBody = resp.body?.string().orEmpty().take(90)
-                        MaxService.lastDebugStatus.value = "Cartesia Error ${resp.code}: $errBody"
+                        MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}: $errBody"
                     }
                 }
             } catch (e: Exception) {
-                MaxService.lastDebugStatus.value = "Cartesia Network Error: ${e.message}"
+                MaxService.lastDebugStatus.value = "Cartesia Net: ${e.message}"
             }
         }
         return null
@@ -490,7 +494,7 @@ class MaxBrain(private val context: Context) {
                                 for (i in 0 until stepsArr.length()) {
                                     val s = stepsArr.optJSONObject(i) ?: continue
                                     val act = s.optString("action", "").trim()
-                                    var tgt = s.optString("target", "").trim()
+                                 var tgt = s.optString("target", "").trim()
                                     val ext = s.optString("extra", "").trim()
                                     if (act == "screen_agent" && (tgt.isBlank() || tgt.contains("Clear English goal", ignoreCase = true))) {
                                         tgt = "Complete user request: $transcript"
