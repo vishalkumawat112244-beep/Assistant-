@@ -10,7 +10,6 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -37,12 +36,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Keyboard
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -109,7 +107,7 @@ fun HeyAiCosmicApp() {
     val executor = remember { MaxActionExecutor(context) }
     val memoryStore = remember { MaxMemoryStore(context) }
 
-    var screenPage by remember { mutableIntStateOf(0) } // 0 = Main Orb, 1 = Settings & History
+    var screenPage by remember { mutableIntStateOf(0) }
     var isListeningManual by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(false) }
     var aiReplyText by remember {
@@ -121,7 +119,6 @@ fun HeyAiCosmicApp() {
     var showKeyboardDialog by remember { mutableStateOf(false) }
     var typedCommand by remember { mutableStateOf("") }
 
-    // Voice Toggles State (Exclusive: ek ON to doosra OFF)
     val prefs = remember {
         context.getSharedPreferences(MaxBrain.PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -184,7 +181,6 @@ fun HeyAiCosmicApp() {
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Top Header: "Hey AI" + "Always here to help you" + Menu (•••)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -219,7 +215,7 @@ fun HeyAiCosmicApp() {
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MoreHoriz,
+                            imageVector = Icons.Default.MoreVert,
                             contentDescription = "Settings",
                             tint = Color.White
                         )
@@ -228,7 +224,6 @@ fun HeyAiCosmicApp() {
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // AI Reply Translucent Glass Card
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -239,7 +234,7 @@ fun HeyAiCosmicApp() {
                     verticalAlignment = Alignment.Top
                 ) {
                     Icon(
-                        imageVector = Icons.Default.AutoAwesome,
+                        imageVector = Icons.Default.Star,
                         contentDescription = null,
                         tint = Color(0xFFA78BFA),
                         modifier = Modifier.size(20.dp)
@@ -254,7 +249,6 @@ fun HeyAiCosmicApp() {
                     )
                 }
 
-                // Center 3D Glowing Siri Orb
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -276,7 +270,6 @@ fun HeyAiCosmicApp() {
                     )
                 }
 
-                // Listening Status + Live Transcript
                 Text(
                     text = when {
                         isProcessing -> "••••  Thinking & Acting...  ••••"
@@ -302,7 +295,6 @@ fun HeyAiCosmicApp() {
 
                 Spacer(modifier = Modifier.height(24.dp))
 
-                // Bottom Controls: Keyboard | Big Mic Orb Button | Cancel (X)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -310,7 +302,6 @@ fun HeyAiCosmicApp() {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Keyboard Button
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
@@ -322,17 +313,16 @@ fun HeyAiCosmicApp() {
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Keyboard,
+                                imageVector = Icons.Default.Edit,
                                 contentDescription = "Keyboard",
                                 tint = Color.White,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text("Keyboard", color = Color(0xFFA7A2C6), fontSize = 12.sp)
                     }
 
-                    // Center Mic Button
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
@@ -382,18 +372,26 @@ fun HeyAiCosmicApp() {
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (isListeningManual) Icons.Default.Stop else Icons.Default.Mic,
-                                contentDescription = "Speak",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
+                            if (isListeningManual) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color.White)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = "Speak",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text("Tap to speak", color = Color(0xFFC4B5FD), fontSize = 12.sp)
                     }
 
-                    // Cancel / Stop Button
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
@@ -423,7 +421,6 @@ fun HeyAiCosmicApp() {
                 }
             }
         } else {
-            // Settings & History Page
             SettingsAndHistoryScreen(
                 useCartesia = useCartesia,
                 useNormalCloud = useNormalCloud,
@@ -443,7 +440,7 @@ fun HeyAiCosmicApp() {
                         .putBoolean(MaxBrain.KEY_USE_NORMAL_CLOUD, useNormalCloud)
                         .apply()
                 },
-                 historyList = historyList,
+                historyList = historyList,
                 onClearHistory = {
                     memoryStore.clearAll()
                     historyList = emptyList()
@@ -545,7 +542,6 @@ fun SettingsAndHistoryScreen(
             }
         }
 
-        // Toggle 1: Cartesia Voice
         item {
             Row(
                 modifier = Modifier
@@ -568,7 +564,6 @@ fun SettingsAndHistoryScreen(
             }
         }
 
-        // Toggle 2: Normal Cloud Voice
         item {
             Row(
                 modifier = Modifier
@@ -591,7 +586,6 @@ fun SettingsAndHistoryScreen(
             }
         }
 
-        // Permissions Card
         item {
             Column(
                 modifier = Modifier
@@ -643,7 +637,6 @@ fun SettingsAndHistoryScreen(
             }
         }
 
-        // History Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -705,3 +698,4 @@ private fun startMaxBackgroundService(context: Context) {
     } catch (_: Exception) {
     }
 }
+           
