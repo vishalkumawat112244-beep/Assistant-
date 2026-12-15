@@ -36,7 +36,7 @@ class MaxAgent(
 
     var setOverlayPassThrough: ((Boolean) -> Unit)? = null
 
-    fun run(goal: String, maxSteps: Int = 12): AgentResult {
+    fun run(goal: String, maxSteps: Int = 18): AgentResult {
         val history = mutableListOf<String>()
         setOverlayPassThrough?.invoke(true)
 
@@ -159,7 +159,7 @@ class MaxAgent(
     }
 
     private fun collectNodes(node: AccessibilityNodeInfo, out: MutableList<ScreenElement>) {
-        if (out.size >= 42) return
+        if (out.size >= 36) return
         if (!node.isVisibleToUser) return
 
         val rect = Rect()
@@ -208,7 +208,7 @@ class MaxAgent(
                 e.clickable -> " [btn]"
                 else -> ""
             }
-            sb.append("#${e.index} \"${e.label.take(36)}\" (${e.bounds.centerX()},${e.bounds.centerY()})$tag\n")
+            sb.append("#${e.index} \"${e.label.take(32)}\" (${e.bounds.centerX()},${e.bounds.centerY()})$tag\n")
         }
         return sb.toString()
     }
@@ -225,9 +225,7 @@ class MaxAgent(
 Goal: $goal
 Step $step/$maxSteps | Done: $histText
 $screenText
-Return ONLY JSON:
-{"action":"click","id":5,"reason":"..."} or {"action":"type","id":3,"text":"clean text","reason":"..."} or {"action":"tap","x":540,"y":1200,"reason":"..."} or {"action":"scroll_down"|"open_quick_settings"|"back"|"wait"|"done"|"fail","reason":"..."}
-Rules: Type clean query without 'karo/search'. After typing, click matching item, Search, Send, Install, Directions/Start, or switch. If app is still loading, return "wait". Return "done" only when goal is visibly complete.
+JSON: {"action":"click","id":5,"reason":"..."} or {"action":"type","id":3,"text":"query","reason":"..."} or {"action":"tap","x":540,"y":1200,"reason":"..."} or {"action":"scroll_down"|"back"|"wait"|"done"|"fail","reason":"..."}
 """.trimIndent()
     }
 
