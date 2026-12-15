@@ -46,7 +46,6 @@ class MaxAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    // Realme / Android Quick Settings ke vertical brightness bar par seedha swipe karta hai
     fun adjustBrightnessBySwipe(mode: String) {
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat()
@@ -161,7 +160,6 @@ class MaxAccessibilityService : AccessibilityService() {
         }
     }
 
-    // Bilkul top edge par punch-hole camera ke upar black Dynamic Island pill
     fun showTrustedOverlay(thinking: Boolean = false) {
         val wm = windowManager ?: return
         val existing = trustedGlowView
