@@ -48,6 +48,12 @@ data class BrainDecision(
 
 class MaxBrain(private val context: Context) {
 
+    companion object {
+        const val PREFS_NAME = "max_voice_prefs"
+        const val KEY_USE_CARTESIA = "use_cartesia_voice"
+        const val KEY_USE_NORMAL_CLOUD = "use_normal_cloud_voice"
+    }
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(28, TimeUnit.SECONDS)
@@ -91,6 +97,14 @@ class MaxBrain(private val context: Context) {
         return if (raw.startsWith("Gsk_")) "gsk_" + raw.substring(4) else raw
     }
 
+    private fun getCartesiaKey(): String {
+        return try {
+            BuildConfig.CARTESIA_API_KEY.trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun stopSpeaking() {
         try {
             mediaPlayer?.stop()
@@ -122,11 +136,22 @@ class MaxBrain(private val context: Context) {
             .trim()
         if (clean.isEmpty()) return@withContext
 
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val useCartesia = prefs.getBoolean(KEY_USE_CARTESIA, true)
+        val useNormal = prefs.getBoolean(KEY_USE_NORMAL_CLOUD, false)
+
+        if (!useCartesia && !useNormal) return@withContext
+
         val chunks = splitIntoShortChunks(clean)
         for (chunk in chunks) {
-            val mp3 = fetchAditiIndianFemaleMp3(chunk) ?: fetchGoogleTranslateHindiMp3(chunk)
-            if (mp3 != null && mp3.size > 300) {
-                playMp3Bytes(mp3)
+            val audioBytes: ByteArray? = if (useCartesia) {
+                fetchCartesiaHindiFemaleAudio(chunk)
+            } else {
+                fetchAditiIndianFemaleMp3(chunk) ?: fetchGoogleTranslateHindiMp3(chunk)
+            }
+
+            if (audioBytes != null && audioBytes.size > 300) {
+                playAudioBytes(audioBytes, if (useCartesia) "max_cartesia.wav" else "max_normal.mp3")
             }
         }
     }
@@ -147,6 +172,50 @@ class MaxBrain(private val context: Context) {
         }
         if (buf.isNotEmpty()) result.add(buf.toString().trim())
         return result.take(3)
+    }
+
+    private fun fetchCartesiaHindiFemaleAudio(text: String): ByteArray? {
+        val apiKey = getCartesiaKey()
+        if (apiKey.isBlank()) {
+            MaxService.lastDebugStatus.value = "Cartesia API key missing"
+            return null
+        }
+
+        val payload = JSONObject().apply {
+            put("model_id", "sonic-3")
+            put("transcript", text)
+            put("voice", JSONObject().apply {
+                put("mode", "id")
+                put("id", "95d51f79-c397-46f9-b49a-23763d3eaa2d")
+            })
+            put("language", "hi")
+            put("output_format", JSONObject().apply {
+                put("container", "wav")
+                put("encoding", "pcm_s16le")
+                put("sample_rate", 24000)
+            })
+        }
+
+        val req = Request.Builder()
+            .url("https://api.cartesia.ai/tts/bytes")
+            .addHeader("X-API-Key", apiKey)
+            .addHeader("Cartesia-Version", "2025-04-16")
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}"
+                    return null
+                }
+                resp.body?.bytes()
+            }
+        } catch (e: Exception) {
+            MaxService.lastDebugStatus.value = "Cartesia Net: ${e.message}"
+            null
+        }
     }
 
     private fun fetchAditiIndianFemaleMp3(text: String): ByteArray? {
@@ -208,11 +277,11 @@ class MaxBrain(private val context: Context) {
         }
     }
 
-    private suspend fun playMp3Bytes(mp3Bytes: ByteArray) = suspendCancellableCoroutine { cont ->
+    private suspend fun playAudioBytes(bytes: ByteArray, fileName: String) = suspendCancellableCoroutine { cont ->
         stopSpeaking()
-        val tempFile = File(context.cacheDir, "max_voice_out.mp3")
+        val tempFile = File(context.cacheDir, fileName)
         try {
-            FileOutputStream(tempFile).use { it.write(mp3Bytes) }
+            FileOutputStream(tempFile).use { it.write(bytes) }
             val mp = MediaPlayer()
             mediaPlayer = mp
             mp.setAudioAttributes(
@@ -267,21 +336,30 @@ class MaxBrain(private val context: Context) {
             return@withContext BrainDecision("", "silent", "", "", "")
         }
 
-        val lower = cleanCheck.replace("?", "")
+        return@withContext thinkWithTextCommand(transcript, memoryContext)
+    }
+
+    suspend fun thinkWithTextCommand(commandText: String, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
+        val apiKey = getGroqKey()
+        if (apiKey.isBlank()) {
+            return@withContext BrainDecision(commandText, "chat", "", "", "ग्रोक एपीआई की सेट नहीं है।")
+        }
+
+        val lower = commandText.lowercase().replace("?", "").trim()
         if (lower.contains("time kya") || lower.contains("kitne baje") || lower.contains("टाइम क्या") || lower.contains("कितने बजे")) {
             val now = Date()
             val timeStr = SimpleDateFormat("hh:mm a", Locale("hi", "IN")).format(now)
             val dateStr = SimpleDateFormat("EEEE, d MMMM", Locale("hi", "IN")).format(now)
-            return@withContext BrainDecision(transcript, "chat", "", "", "अभी $timeStr बज रहे हैं और आज $dateStr है।")
+            return@withContext BrainDecision(commandText, "chat", "", "", "अभी $timeStr बज रहे हैं और आज $dateStr है।")
         }
         if (lower.contains("battery") || lower.contains("बैटरी")) {
-            return@withContext BrainDecision(transcript, "chat", "", "", getBatteryReport())
+            return@withContext BrainDecision(commandText, "chat", "", "", getBatteryReport())
         }
         if (lower.contains("storage") || lower.contains("स्टोरेज")) {
-            return@withContext BrainDecision(transcript, "chat", "", "", getStorageReport())
+            return@withContext BrainDecision(commandText, "chat", "", "", getStorageReport())
         }
 
-        return@withContext planWithUniversalBrain(apiKey, transcript, memoryContext)
+        return@withContext planWithUniversalBrain(apiKey, commandText, memoryContext)
     }
 
     private fun getBatteryReport(): String {
@@ -401,7 +479,6 @@ class MaxBrain(private val context: Context) {
                                     val act = s.optString("action", "").trim()
                                     var tgt = s.optString("target", "").trim()
                                     val ext = s.optString("extra", "").trim()
-                                    // Safety guard: replace generic placeholder text with actual user command
                                     if (act == "screen_agent" && (tgt.isBlank() || tgt.contains("Clear English goal", ignoreCase = true))) {
                                         tgt = "Complete user request: $transcript"
                                     }
