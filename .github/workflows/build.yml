@@ -1,8 +1,8 @@
-name: Build Max AI APK
+name: Build Debug APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -22,32 +22,18 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Download Offline Vosk Model
-        run: |
-          mkdir -p app/src/main/assets
-          if [ ! -d "app/src/main/assets/model-en-us" ]; then
-            curl -L -o vosk-model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-            unzip -q vosk-model.zip -d temp_vosk
-            mv temp_vosk/vosk-model-small-en-us-0.15 app/src/main/assets/model-en-us
-            rm -rf vosk-model.zip temp_vosk
-          fi
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
       - name: Build Debug APK
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          CARTESIA_API_KEY: ${{ secrets.CARTESIA_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: |
-          if [ -f "./gradlew" ]; then
-            chmod +x gradlew
-            ./gradlew assembleDebug
-          else
-            gradle assembleDebug
-          fi
+          CARTESIA_API_KEY: ${{ secrets.CARTESIA_API_KEY }}
+        run: ./gradlew assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Max-AI-APK
+          name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           
