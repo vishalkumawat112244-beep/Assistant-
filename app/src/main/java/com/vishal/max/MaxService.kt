@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MaxService : Service() {
 
@@ -30,6 +31,7 @@ class MaxService : Service() {
     private lateinit var executor: MaxActionExecutor
     private lateinit var memoryStore: MaxMemoryStore
     private var wakeEngine: WakeWordEngine? = null
+    private var isHandlingCommand = false
 
     override fun onCreate() {
         super.onCreate()
@@ -41,8 +43,10 @@ class MaxService : Service() {
         startForeground(NOTIF_ID, buildNotification("Hey AI • Listening for 'Hey Siri'"))
 
         try {
-            wakeEngine = WakeWordEngine(this) { wavBytes ->
-                handleWakeCommand(wavBytes)
+            wakeEngine = WakeWordEngine(this) {
+                if (!isHandlingCommand) {
+                    handleWakeTriggered()
+                }
             }
             wakeEngine?.start()
         } catch (e: Exception) {
@@ -50,21 +54,41 @@ class MaxService : Service() {
         }
     }
 
-    private fun handleWakeCommand(wavBytes: ByteArray) {
+    private fun handleWakeTriggered() {
+        isHandlingCommand = true
         serviceScope.launch {
             val acc = MaxAccessibilityService.instance
-            acc?.showTrustedOverlay(thinking = true)
-            brain.playInstantWakeBeep()
+            try {
+                acc?.showTrustedOverlay(thinking = false)
+                brain.playInstantWakeBeep()
 
-            val decision = brain.thinkWithGroqAudio(wavBytes, memoryStore.buildRecentContext())
-            if (decision.action != "silent" && decision.reply.isNotBlank()) {
-                val outcome = executor.executeDecision(decision, brain)
-                val finalReply = outcome.spokenOverride ?: decision.reply
-                memoryStore.saveEntry(decision.userSaid, outcome.actionLog, finalReply)
-                brain.speakText(finalReply)
+                try {
+                    wakeEngine?.stop()
+                } catch (_: Exception) {
+                }
+
+                val wavBytes = withContext(Dispatchers.IO) {
+                    recordSingleUtteranceWav()
+                }
+
+                if (wavBytes != null) {
+                    acc?.showTrustedOverlay(thinking = true)
+                    val decision = brain.thinkWithGroqAudio(wavBytes, memoryStore.buildRecentContext())
+                    if (decision.action != "silent" && decision.reply.isNotBlank()) {
+                        val outcome = executor.executeDecision(decision, brain)
+                        val finalReply = outcome.spokenOverride ?: decision.reply
+                        memoryStore.saveEntry(decision.userSaid, outcome.actionLog, finalReply)
+                        brain.speakText(finalReply)
+                    }
+                }
+            } finally {
+                acc?.hideTrustedOverlay()
+                isHandlingCommand = false
+                try {
+                    wakeEngine?.start()
+                } catch (_: Exception) {
+                }
             }
-
-            acc?.hideTrustedOverlay()
         }
     }
 
