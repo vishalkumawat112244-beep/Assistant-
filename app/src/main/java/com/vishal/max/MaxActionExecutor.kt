@@ -26,17 +26,6 @@ class MaxActionExecutor(private val context: Context) {
             mutableListOf(BrainStep(decision.action, decision.target, decision.extra))
         }
 
-        if (baseSteps.size == 1 && baseSteps[0].action == "open_app") {
-            val u = decision.userSaid.lowercase()
-            val hasInnerTask = u.contains("search") || u.contains("download") || u.contains("install") ||
-                u.contains("follow") || u.contains("message") || u.contains("messej") ||
-                u.contains("bhejo") || u.contains("send") || u.contains("play") ||
-                u.contains("chalao") || u.contains("set") || u.contains("bana") || u.contains("likh")
-            if (hasInnerTask) {
-                baseSteps.add(BrainStep("screen_agent", "Complete user request: ${decision.userSaid}", ""))
-            }
-        }
-
         val logs = mutableListOf<String>()
         var spokenOverride: String? = null
 
@@ -65,11 +54,6 @@ class MaxActionExecutor(private val context: Context) {
                 val opened = openInstalledApp(step.target)
                 if (opened) {
                     ExecutionOutcome("${step.target} khola")
-                } else if (acc != null) {
-                    val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle("Open app '${step.target}'", brain, 6)
-                    }
-                    ExecutionOutcome("${step.target} -> ${res.message}")
                 } else {
                     ExecutionOutcome("${step.target} nahi mila")
                 }
@@ -97,7 +81,7 @@ class MaxActionExecutor(private val context: Context) {
                     if (acc != null) {
                         delay(1800L)
                         val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle("Tap on the first video result to play '$q'", brain, 8)
+                            acc.executeSingle("Tap on the first video result to play '$q'", brain, 6)
                         }
                         ExecutionOutcome("YouTube: ${res.message}")
                     } else {
@@ -127,7 +111,7 @@ class MaxActionExecutor(private val context: Context) {
                     if (acc != null) {
                         delay(1700L)
                         val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle("Open '$appQuery' app and tap Install button", brain, 10)
+                            acc.executeSingle("Open '$appQuery' app and tap Install button", brain, 8)
                         }
                         ExecutionOutcome("Play Store: ${res.message}")
                     } else {
@@ -168,12 +152,7 @@ class MaxActionExecutor(private val context: Context) {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         })
                         delay(1000L)
-                        val toggled = withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
-                        if (!toggled) {
-                            withContext(Dispatchers.IO) {
-                                acc.executeSingle("Turn Airplane mode ${if (wantOn) "ON" else "OFF"}", brain, 6)
-                            }
-                        }
+                        withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         ExecutionOutcome("Flight Mode ${if (wantOn) "ON" else "OFF"}")
                     }
                     else -> {
@@ -205,13 +184,8 @@ class MaxActionExecutor(private val context: Context) {
                         context.startActivity(dialIntent)
                         ExecutionOutcome("Dialing ${step.target} ($number)")
                     }
-                } else if (acc != null) {
-                    val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle("Open Phone app, search '${step.target}', and tap Call", brain, 10)
-                    }
-                    ExecutionOutcome("call_agent: ${res.message}")
                 } else {
-                    ExecutionOutcome("Contact nahi mila: ${step.target}")
+                    ExecutionOutcome("Contact nahi mila: ${step.target}", "${step.target} का नंबर कॉन्टैक्ट्स में नहीं मिला।")
                 }
             }
 
@@ -300,27 +274,6 @@ class MaxActionExecutor(private val context: Context) {
                 ExecutionOutcome("volume_${step.target}")
             }
 
-            "nav_home" -> {
-                acc?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-                ExecutionOutcome("nav_home")
-            }
-
-            "nav_back" -> {
-                acc?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                ExecutionOutcome("nav_back")
-            }
-
-            "google_search" -> {
-                val searchIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("https://www.google.com/search?q=${Uri.encode(step.target)}")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(searchIntent)
-                ExecutionOutcome("google_search: ${step.target}")
-            }
-
             else -> ExecutionOutcome("unknown: ${step.action}")
         }
     }
@@ -407,7 +360,6 @@ class MaxActionExecutor(private val context: Context) {
             }
         }
 
-        // Full Contacts fallback fuzzy scan
         try {
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
