@@ -37,7 +37,7 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < baseSteps.size - 1) {
-                val waitMs = if (step.action == "open_app") 1450L else 600L
+                val waitMs = if (step.action == "open_app") 1550L else 650L
                 delay(waitMs)
             }
         }
@@ -66,7 +66,41 @@ class MaxActionExecutor(private val context: Context) {
                 val res = withContext(Dispatchers.IO) {
                     acc.executeSingle(step.target, brain, 18)
                 }
-                ExecutionOutcome(res.message)
+                val spoken = if (res.success && res.message.length > 12) res.message else null
+                ExecutionOutcome(res.message, spoken)
+            }
+
+            "ringer_mode" -> {
+                try {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val mode = if (step.target.lowercase() == "vibrate") {
+                        AudioManager.RINGER_MODE_VIBRATE
+                    } else {
+                        AudioManager.RINGER_MODE_NORMAL
+                    }
+                    am.ringerMode = mode
+                    ExecutionOutcome("Ringer: ${step.target}")
+                } catch (_: Exception) {
+                    ExecutionOutcome("Ringer mode blocked")
+                }
+            }
+
+            "battery_saver" -> {
+                val wantOn = step.target.lowercase().trim() != "off"
+                try {
+                    context.startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                    if (acc != null) {
+                        delay(950L)
+                        withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
+                        delay(350L)
+                        acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    }
+                    ExecutionOutcome("Battery Saver ${if (wantOn) "ON" else "OFF"}")
+                } catch (_: Exception) {
+                    ExecutionOutcome("Battery Saver failed")
+                }
             }
 
             "youtube_play" -> {
@@ -137,6 +171,8 @@ class MaxActionExecutor(private val context: Context) {
                         })
                         delay(900L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
+                        delay(350L)
+                        acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         ExecutionOutcome("Bluetooth ${if (wantOn) "ON" else "OFF"}")
                     }
                     lowerSet.contains("wi-fi") || lowerSet.contains("wifi") -> {
@@ -145,7 +181,25 @@ class MaxActionExecutor(private val context: Context) {
                         })
                         delay(900L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
+                        delay(350L)
+                        acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         ExecutionOutcome("Wi-Fi ${if (wantOn) "ON" else "OFF"}")
+                    }
+                    lowerSet.contains("dark") -> {
+                        context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                        delay(950L)
+                        val res = withContext(Dispatchers.IO) {
+                            acc.executeSingle(
+                                "Turn Dark theme / Dark mode ${if (wantOn) "ON" else "OFF"}",
+                                brain,
+                                5
+                            )
+                        }
+                        delay(350L)
+                        acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                        ExecutionOutcome("Dark Mode -> ${res.message}")
                     }
                     lowerSet.contains("flight") || lowerSet.contains("airplane") || lowerSet.contains("aeroplane") -> {
                         context.startActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).apply {
@@ -185,7 +239,7 @@ class MaxActionExecutor(private val context: Context) {
                         ExecutionOutcome("Dialing ${step.target} ($number)")
                     }
                 } else {
-                    ExecutionOutcome("Contact nahi mila: ${step.target}", "${step.target} का नंबर कॉन्टैक्ट्स में नहीं मिला।")
+                    ExecutionOutcome("Contact nahi mila: ${step.target}", "${step.target} का नंबर कॉन्टैक्ट्स में नहीं मिला बॉस।")
                 }
             }
 
@@ -223,13 +277,42 @@ class MaxActionExecutor(private val context: Context) {
                 }
             }
 
+            "whatsapp_location" -> {
+                val number = resolvePhoneNumberFuzzy(step.target)?.replace("+", "")?.replace(" ", "")
+                if (!number.isNullOrBlank()) {
+                    val waIntent = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://api.whatsapp.com/send?phone=$number")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(waIntent)
+                } else {
+                    openInstalledApp("WhatsApp")
+                }
+                if (acc != null) {
+                    delay(1600L)
+                    val goal = if (!number.isNullOrBlank()) {
+                        "In this WhatsApp chat, tap the Attach/Paperclip icon, tap Location, and tap 'Send your current location'"
+                    } else {
+                        "In WhatsApp, search '${step.target}', open chat, tap Attach/Paperclip icon, tap Location, and tap 'Send your current location'"
+                    }
+                    val res = withContext(Dispatchers.IO) {
+                        acc.executeSingle(goal, brain, 12)
+                    }
+                    ExecutionOutcome("WhatsApp Location: ${res.message}")
+                } else {
+                    ExecutionOutcome("Accessibility band hai")
+                }
+            }
+
             "read_screen" -> {
                 if (acc == null) {
-                    ExecutionOutcome("Accessibility band hai", "पहले सेटिंग्स से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
+                    ExecutionOutcome("Accessibility band hai", "बॉस, पहले सेटिंग्स से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए ना।")
                 } else {
                     val rawText = acc.readVisibleScreenText()
                     if (rawText.isBlank()) {
-                        ExecutionOutcome("screen_empty", "अभी स्क्रीन पर कोई टेक्स्ट नहीं दिख रहा है।")
+                        ExecutionOutcome("screen_empty", "अभी स्क्रीन पर कोई टेक्स्ट नहीं दिख रहा है बॉस।")
                     } else {
                         val summary = withContext(Dispatchers.IO) {
                             brain.summarizeScreenTextInHindi(rawText)
