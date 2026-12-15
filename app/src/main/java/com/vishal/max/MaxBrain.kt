@@ -92,6 +92,7 @@ class MaxBrain(private val context: Context) {
 """.trimIndent()
 
     private var mediaPlayer: MediaPlayer? = null
+    private var cachedCartesiaVoiceId: String? = null
 
     private fun getGroqKey(): String {
         val raw = BuildConfig.GROQ_API_KEY.trim()
@@ -179,6 +180,73 @@ class MaxBrain(private val context: Context) {
         return result.take(3)
     }
 
+    private fun resolveLiveCartesiaVoiceId(apiKey: String): String? {
+        cachedCartesiaVoiceId?.let { return it }
+
+        val req = Request.Builder()
+            .url("https://api.cartesia.ai/voices?limit=50")
+            .addHeader("X-API-Key", apiKey)
+            .addHeader("Cartesia-Version", "2025-04-16")
+            .get()
+            .build()
+
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    MaxService.lastDebugStatus.value = "Cartesia Voices HTTP ${resp.code}"
+                    return null
+                }
+                val raw = resp.body?.string().orEmpty()
+                val arr = if (raw.trim().startsWith("[")) {
+                    JSONArray(raw)
+                } else {
+                    JSONObject(raw).optJSONArray("data") ?: JSONArray()
+                }
+
+                var hindiFemaleId: String? = null
+                var anyHindiId: String? = null
+                var anyFemaleId: String? = null
+                var firstAvailableId: String? = null
+
+                for (i in 0 until arr.length()) {
+                    val v = arr.optJSONObject(i) ?: continue
+                    val id = v.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    if (firstAvailableId == null) firstAvailableId = id
+
+                    val lang = v.optString("language", "").lowercase()
+                    val name = v.optString("name", "").lowercase()
+                    val desc = v.optString("description", "").lowercase()
+                    val isFemale = name.contains("female") || name.contains("woman") ||
+                        name.contains("apoorva") || name.contains("palak") ||
+                        name.contains("ananya") || name.contains("priya") ||
+                        name.contains("kavya") || name.contains("maya") ||
+                        desc.contains("female") || desc.contains("woman")
+
+                    if (lang == "hi" && isFemale) {
+                        hindiFemaleId = id
+                        break
+                    }
+                    if (lang == "hi" && anyHindiId == null) {
+                        anyHindiId = id
+                    }
+                    if (isFemale && anyFemaleId == null) {
+                        anyFemaleId = id
+                    }
+                }
+
+                val chosen = hindiFemaleId ?: anyHindiId ?: anyFemaleId ?: firstAvailableId
+                if (chosen != null) {
+                    cachedCartesiaVoiceId = chosen
+                }
+                chosen
+            }
+        } catch (e: Exception) {
+            MaxService.lastDebugStatus.value = "Cartesia List Net: ${e.message}"
+            null
+        }
+    }
+
     private fun fetchCartesiaHindiFemaleAudio(text: String): ByteArray? {
         val apiKey = getCartesiaKey()
         if (apiKey.isBlank()) {
@@ -186,53 +254,54 @@ class MaxBrain(private val context: Context) {
             return null
         }
 
-        val voiceIds = listOf(
-            "95d51f79-c397-46f9-b49a-23763d3eaa2d",
-            "28ca2041-5dda-42df-8123-f58ea9c3da00"
-        )
-
-        for (vId in voiceIds) {
-            val payload = JSONObject().apply {
-                put("model_id", "sonic-3")
-                put("transcript", text)
-                put("voice", JSONObject().apply {
-                    put("mode", "id")
-                    put("id", vId)
-                })
-                put("language", "hi")
-                put("output_format", JSONObject().apply {
-                    put("container", "mp3")
-                    put("bit_rate", 128000)
-                    put("sample_rate", 44100)
-                })
-            }
-
-            val req = Request.Builder()
-                .url("https://api.cartesia.ai/tts/bytes")
-                .addHeader("X-API-Key", apiKey)
-                .addHeader("Cartesia-Version", "2025-04-16")
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-            try {
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bytes = resp.body?.bytes()
-                        if (bytes != null && bytes.size > 300) {
-                            MaxService.lastDebugStatus.value = "Cartesia Voice Active (${bytes.size}B)"
-                            return bytes
-                        }
-                    } else {
-                        val errBody = resp.body?.string().orEmpty().take(90)
-                        MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}: $errBody"
-                    }
-                }
-            } catch (e: Exception) {
-                MaxService.lastDebugStatus.value = "Cartesia Net: ${e.message}"
-            }
+        val voiceId = resolveLiveCartesiaVoiceId(apiKey)
+        if (voiceId.isNullOrBlank()) {
+            MaxService.lastDebugStatus.value = "Cartesia: Koi voice nahi mili"
+            return null
         }
-        return null
+
+        val payload = JSONObject().apply {
+            put("model_id", "sonic-3")
+            put("transcript", text)
+            put("voice", JSONObject().apply {
+                put("mode", "id")
+                put("id", voiceId)
+            })
+            put("language", "hi")
+            put("output_format", JSONObject().apply {
+                put("container", "mp3")
+                put("bit_rate", 128000)
+                put("sample_rate", 44100)
+            })
+        }
+
+        val req = Request.Builder()
+            .url("https://api.cartesia.ai/tts/bytes")
+            .addHeader("X-API-Key", apiKey)
+            .addHeader("Cartesia-Version", "2025-04-16")
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val bytes = resp.body?.bytes()
+                    if (bytes != null && bytes.size > 300) {
+                        MaxService.lastDebugStatus.value = "Cartesia Voice Active!"
+                        return bytes
+                    }
+                } else {
+                    cachedCartesiaVoiceId = null
+                    val errBody = resp.body?.string().orEmpty().take(90)
+                    MaxService.lastDebugStatus.value = "Cartesia HTTP ${resp.code}: $errBody"
+                }
+                null
+            }
+        } catch (e: Exception) {
+            MaxService.lastDebugStatus.value = "Cartesia Net: ${e.message}"
+            null
+        }
     }
 
     private fun fetchAditiIndianFemaleMp3(text: String): ByteArray? {
@@ -494,7 +563,7 @@ class MaxBrain(private val context: Context) {
                                 for (i in 0 until stepsArr.length()) {
                                     val s = stepsArr.optJSONObject(i) ?: continue
                                     val act = s.optString("action", "").trim()
-                                 var tgt = s.optString("target", "").trim()
+                                    var tgt = s.optString("target", "").trim()
                                     val ext = s.optString("extra", "").trim()
                                     if (act == "screen_agent" && (tgt.isBlank() || tgt.contains("Clear English goal", ignoreCase = true))) {
                                         tgt = "Complete user request: $transcript"
