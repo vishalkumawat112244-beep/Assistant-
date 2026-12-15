@@ -57,6 +57,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,33 +89,34 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Color(0xFF8B5CF6),
-                    background = Color(0xFF070612),
-                    surface = Color(0xFF121026)
+                    primary = Color(0xFFA855F7),
+                    background = Color(0xFF06040D),
+                    surface = Color(0xFF120D24)
                 )
             ) {
-                HeyAiCosmicApp()
+                HeyAiVoicelyApp()
             }
         }
     }
 }
 
 @Composable
-fun HeyAiCosmicApp() {
+fun HeyAiVoicelyApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val brain = remember { MaxBrain(context) }
     val executor = remember { MaxActionExecutor(context) }
     val memoryStore = remember { MaxMemoryStore(context) }
 
-    var screenPage by remember { mutableIntStateOf(0) }
+    var screenPage by remember { mutableIntStateOf(0) } // 0 = Main Orb, 1 = Settings & History
     var isListeningManual by remember { mutableStateOf(false) }
     var isProcessing by remember { mutableStateOf(false) }
+    var hasConversation by remember { mutableStateOf(false) }
     var aiReplyText by remember {
         mutableStateOf("नमस्ते बॉस! बताइए, आज मैं आपकी क्या मदद करूँ?")
     }
     var userTranscriptText by remember {
-        mutableStateOf("बोलने के लिए नीचे माइक दबाएं या 'Hey Siri' कहें")
+        mutableStateOf("")
     }
     var showKeyboardDialog by remember { mutableStateOf(false) }
     var typedCommand by remember { mutableStateOf("") }
@@ -128,13 +130,16 @@ fun HeyAiCosmicApp() {
     var useNormalCloud by remember {
         mutableStateOf(prefs.getBoolean(MaxBrain.KEY_USE_NORMAL_CLOUD, false))
     }
+    var backgroundWakeEnabled by remember {
+        mutableStateOf(prefs.getBoolean(MaxBrain.KEY_BACKGROUND_WAKE, true))
+    }
 
     var historyList by remember { mutableStateOf(memoryStore.getAllEntries()) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        if (hasMicPerm(context) && Settings.canDrawOverlays(context)) {
+        if (backgroundWakeEnabled && hasMicPerm(context) && Settings.canDrawOverlays(context)) {
             startMaxBackgroundService(context)
         }
     }
@@ -155,17 +160,20 @@ fun HeyAiCosmicApp() {
         }
         if (needed.isNotEmpty()) {
             permLauncher.launch(needed.toTypedArray())
-        } else if (Settings.canDrawOverlays(context)) {
+        } else if (backgroundWakeEnabled && Settings.canDrawOverlays(context)) {
             startMaxBackgroundService(context)
+        } else if (!backgroundWakeEnabled) {
+            stopMaxBackgroundService(context)
         }
     }
 
-    val bgGradient = Brush.verticalGradient(
+    val bgGradient = Brush.radialGradient(
         colors = listOf(
-            Color(0xFF0A071A),
-            Color(0xFF140D33),
-            Color(0xFF070610)
-        )
+            Color(0xFF1F113B),
+            Color(0xFF0A0614),
+            Color(0xFF040308)
+        ),
+        radius = 1200f
     )
 
     Box(
@@ -178,36 +186,88 @@ fun HeyAiCosmicApp() {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                // Voicely / Aura Top Pill Bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Spacer(modifier = Modifier.size(42.dp))
-
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "Hey AI",
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Always here to help you",
-                            color = Color(0xFFA7A2C6),
-                            fontSize = 12.sp
-                        )
-                    }
-
+                    // Quick Background Wake Pill Indicator
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
                             .clip(CircleShape)
-                            .background(Color(0x1FFFFFFF))
-                            .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                            .background(Color(0x18FFFFFF))
+                            .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                            .clickable {
+                                backgroundWakeEnabled = !backgroundWakeEnabled
+                                prefs.edit().putBoolean(MaxBrain.KEY_BACKGROUND_WAKE, backgroundWakeEnabled).apply()
+                                if (backgroundWakeEnabled) {
+                                    startMaxBackgroundService(context)
+                                } else {
+                                    stopMaxBackgroundService(context)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (backgroundWakeEnabled) Color(0xFF34D399) else Color(0xFF6B7280))
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (backgroundWakeEnabled) "Hey Siri ON" else "Hey Siri OFF",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    // Center Pill Title: "Hey AI"
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x1CFFFFFF))
+                            .border(1.dp, Color(0x2EFFFFFF), CircleShape)
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = if (isProcessing) "Hey AI is Running" else "Hey AI",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0x33A855F7))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (useCartesia) "CARTESIA" else "CLOUD",
+                                    color = Color(0xFFD8B4FE),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    // Right Settings / History Button
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x18FFFFFF))
+                            .border(1.dp, Color(0x28FFFFFF), CircleShape)
                             .clickable {
                                 historyList = memoryStore.getAllEntries()
                                 screenPage = 1
@@ -217,41 +277,18 @@ fun HeyAiCosmicApp() {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "Settings",
-                            tint = Color.White
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0x1CFFFFFF))
-                        .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(20.dp))
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Star,
-                        contentDescription = null,
-                        tint = Color(0xFFA78BFA),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = aiReplyText,
-                        color = Color(0xFFF3F4F6),
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
+                // Center Glossy 3D Cosmic Orb
                 Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(if (hasConversation) 0.45f else 0.62f)
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
@@ -266,35 +303,77 @@ fun HeyAiCosmicApp() {
                             view.stateMode = orbMode
                             view.invalidate()
                         },
-                        modifier = Modifier.size(270.dp)
+                        modifier = Modifier.size(if (hasConversation) 195.dp else 255.dp)
                     )
                 }
 
-                Text(
-                    text = when {
-                        isProcessing -> "••••  Thinking & Acting...  ••••"
-                        isListeningManual -> "••••  Listening...  ••••"
-                        else -> "••••  Ready  ••••"
-                    },
-                    color = Color(0xFFA78BFA),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                if (!hasConversation) {
+                    Text(
+                        text = "How Can I Help\nYou Today ?",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 34.sp
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = if (isListeningManual) "Listening..." else "Say Something",
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 13.sp
+                    )
+                } else {
+                    // Voicely Style Chat Conversation Area ("You" + "Hey AI" Glass Card)
+                    Column(
+                        modifier = Modifier
+                            .weight(0.55f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (userTranscriptText.isNotBlank()) {
+                            Text("You", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                            Text(
+                                text = userTranscriptText,
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2
+                            )
+                        }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0x16FFFFFF))
+                                .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(20.dp))
+                                .padding(16.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = null,
+                                    tint = Color(0xFFC084FC),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Hey AI", color = Color(0xFFD8B4FE), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = aiReplyText,
+                                color = Color(0xFFF3F4F6),
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp
+                            )
+                        }
+                    }
+                }
 
-                Text(
-                    text = userTranscriptText,
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    modifier = Modifier.padding(horizontal = 12.dp)
-                )
+                Spacer(modifier = Modifier.height(18.dp))
 
-                Spacer(modifier = Modifier.height(24.dp))
-
+                // Bottom Controls: Keyboard | Glowing Mic | Cancel
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -302,121 +381,121 @@ fun HeyAiCosmicApp() {
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x1CFFFFFF))
-                                .border(1.dp, Color(0x33FFFFFF), CircleShape)
-                                .clickable { showKeyboardDialog = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Keyboard",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Keyboard", color = Color(0xFFA7A2C6), fontSize = 12.sp)
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x16FFFFFF))
+                            .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                            .clickable { showKeyboardDialog = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Keyboard",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(78.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.radialGradient(
-                                        listOf(Color(0xFF7C3AED), Color(0xFF3B1D8C))
-                                    )
+                    Box(
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0xFFA855F7), Color(0xFF4C1D95))
                                 )
-                                .border(2.5.dp, Color(0xFFC4B5FD), CircleShape)
-                                .clickable {
-                                    if (!hasMicPerm(context)) {
-                                        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                                        return@clickable
+                            )
+                            .border(2.5.dp, Color(0xFFE9D5FF), CircleShape)
+                            .clickable {
+                                if (!hasMicPerm(context)) {
+                                    permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                    return@clickable
+                                }
+                                if (isListeningManual || isProcessing) return@clickable
+                                scope.launch {
+                                    isListeningManual = true
+                                    hasConversation = true
+                                    userTranscriptText = "Listening..."
+                                    val wav = withContext(Dispatchers.IO) {
+                                        recordSingleUtteranceWav()
                                     }
-                                    if (isListeningManual || isProcessing) return@clickable
-                                    scope.launch {
-                                        isListeningManual = true
-                                        userTranscriptText = "बोलिए, मैं सुन रही हूँ..."
-                                        val wav = withContext(Dispatchers.IO) {
-                                            recordSingleUtteranceWav()
+                                    isListeningManual = false
+                                    if (wav != null) {
+                                        isProcessing = true
+                                        val decision = brain.thinkWithGroqAudio(
+                                            wav,
+                                            memoryStore.buildRecentContext()
+                                        )
+                                        if (decision.userSaid.isNotBlank()) {
+                                            userTranscriptText = decision.userSaid
                                         }
-                                        isListeningManual = false
-                                        if (wav != null) {
-                                            isProcessing = true
-                                            val decision = brain.thinkWithGroqAudio(
-                                                wav,
-                                                memoryStore.buildRecentContext()
-                                            )
-                                            if (decision.userSaid.isNotBlank()) {
-                                                userTranscriptText = decision.userSaid
-                                            }
-                                            if (decision.action != "silent") {
-                                                aiReplyText = decision.reply
-                                                val outcome = executor.executeDecision(decision, brain)
-                                                val finalReply = outcome.spokenOverride ?: decision.reply
-                                                aiReplyText = finalReply
-                                                memoryStore.saveEntry(decision.userSaid, outcome.actionLog, finalReply)
-                                                brain.speakText(finalReply)
-                                            }
-                                            isProcessing = false
-                                        } else {
-                                            userTranscriptText = "आवाज़ साफ़ नहीं मिली, फिर से दबाकर बोलें"
+                                        if (decision.action != "silent") {
+                                            aiReplyText = decision.reply
+                                            val outcome = executor.executeDecision(decision, brain)
+                                            val finalReply = outcome.spokenOverride ?: decision.reply
+                                            aiReplyText = finalReply
+                                            memoryStore.saveEntry(decision.userSaid, outcome.actionLog, finalReply)
+                                            brain.speakText(finalReply)
                                         }
+                                        isProcessing = false
+                                    } else {
+                                        userTranscriptText = "आवाज़ साफ़ नहीं मिली, फिर से दबाएं"
                                     }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isListeningManual) {
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isListeningManual || isProcessing) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Box(
                                     modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .width(5.dp)
+                                        .height(20.dp)
+                                        .clip(RoundedCornerShape(2.dp))
                                         .background(Color.White)
                                 )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Speak",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(36.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .width(5.dp)
+                                        .height(20.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color.White)
                                 )
                             }
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Tap to speak", color = Color(0xFFC4B5FD), fontSize = 12.sp)
-                    }
-
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x1CFFFFFF))
-                                .border(1.dp, Color(0x33FFFFFF), CircleShape)
-                                .clickable {
-                                    brain.stopSpeaking()
-                                    MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
-                                    isListeningManual = false
-                                    isProcessing = false
-                                    userTranscriptText = "रोक दिया गया"
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
+                        } else {
                             Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Cancel",
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Speak",
                                 tint = Color.White,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(34.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text("Cancel", color = Color(0xFFA7A2C6), fontSize = 12.sp)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x16FFFFFF))
+                            .border(1.dp, Color(0x28FFFFFF), CircleShape)
+                            .clickable {
+                                brain.stopSpeaking()
+                                MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
+                                isListeningManual = false
+                                isProcessing = false
+                                hasConversation = false
+                                userTranscriptText = ""
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Cancel",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
@@ -424,6 +503,7 @@ fun HeyAiCosmicApp() {
             SettingsAndHistoryScreen(
                 useCartesia = useCartesia,
                 useNormalCloud = useNormalCloud,
+                backgroundWakeEnabled = backgroundWakeEnabled,
                 onToggleCartesia = { checked ->
                     useCartesia = checked
                     if (checked) useNormalCloud = false
@@ -440,6 +520,15 @@ fun HeyAiCosmicApp() {
                         .putBoolean(MaxBrain.KEY_USE_NORMAL_CLOUD, useNormalCloud)
                         .apply()
                 },
+                onToggleBackgroundWake = { checked ->
+                    backgroundWakeEnabled = checked
+                    prefs.edit().putBoolean(MaxBrain.KEY_BACKGROUND_WAKE, checked).apply()
+                    if (checked) {
+                        startMaxBackgroundService(context)
+                    } else {
+                        stopMaxBackgroundService(context)
+                    }
+                },
                 historyList = historyList,
                 onClearHistory = {
                     memoryStore.clearAll()
@@ -452,7 +541,7 @@ fun HeyAiCosmicApp() {
         if (showKeyboardDialog) {
             AlertDialog(
                 onDismissRequest = { showKeyboardDialog = false },
-                containerColor = Color(0xFF17142E),
+                containerColor = Color(0xFF150F29),
                 title = { Text("Command likhein", color = Color.White) },
                 text = {
                     OutlinedTextField(
@@ -473,6 +562,7 @@ fun HeyAiCosmicApp() {
                         showKeyboardDialog = false
                         if (cmd.isNotEmpty()) {
                             scope.launch {
+                                hasConversation = true
                                 userTranscriptText = cmd
                                 isProcessing = true
                                 val decision = brain.thinkWithTextCommand(cmd, memoryStore.buildRecentContext())
@@ -486,12 +576,12 @@ fun HeyAiCosmicApp() {
                             }
                         }
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color(0xFFA78BFA))
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color(0xFFC084FC))
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { showKeyboardDialog = false }) {
-                        Text("Cancel", color = Color(0xFFA7A2C6))
+                        Text("Cancel", color = Color(0xFF9CA3AF))
                     }
                 }
             )
@@ -503,14 +593,17 @@ fun HeyAiCosmicApp() {
 fun SettingsAndHistoryScreen(
     useCartesia: Boolean,
     useNormalCloud: Boolean,
+    backgroundWakeEnabled: Boolean,
     onToggleCartesia: (Boolean) -> Unit,
     onToggleNormalCloud: (Boolean) -> Unit,
+    onToggleBackgroundWake: (Boolean) -> Unit,
     historyList: List<MemoryEntry>,
     onClearHistory: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val debugStatus by MaxService.lastDebugStatus.collectAsState()
     var accEnabled by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
     var overlayEnabled by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var batteryIgnored by remember { mutableStateOf(isBatteryOptimizationIgnored(context)) }
@@ -542,12 +635,38 @@ fun SettingsAndHistoryScreen(
             }
         }
 
+        // Toggle 1: Background "Hey Siri" Wake Word Listener
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0x1CFFFFFF))
+                    .background(Color(0x18FFFFFF))
+                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Background 'Hey Siri' Listener", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Ise OFF karne par app background mein mic nahi sunega aur battery bachegi", color = Color(0xFFA7A2C6), fontSize = 12.sp)
+                }
+                Switch(
+                    checked = backgroundWakeEnabled,
+                    onCheckedChange = onToggleBackgroundWake,
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF10B981))
+                )
+            }
+        }
+
+        // Toggle 2: Cartesia Voice
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0x18FFFFFF))
+                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(16.dp))
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -555,21 +674,24 @@ fun SettingsAndHistoryScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Cartesia Voice (Natural Female)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text("Ise ON karne par Cartesia ki natural awaaz aayegi aur Normal Voice OFF ho jayegi", color = Color(0xFFA7A2C6), fontSize = 12.sp)
+                    Text("Status: $debugStatus", color = Color(0xFFD8B4FE), fontSize = 11.sp)
                 }
                 Switch(
                     checked = useCartesia,
                     onCheckedChange = onToggleCartesia,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF8B5CF6))
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFFA855F7))
                 )
             }
         }
 
+        // Toggle 3: Normal Cloud Voice
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0x1CFFFFFF))
+                    .background(Color(0x18FFFFFF))
+                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(16.dp))
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -581,17 +703,18 @@ fun SettingsAndHistoryScreen(
                 Switch(
                     checked = useNormalCloud,
                     onCheckedChange = onToggleNormalCloud,
-                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF00E5FF))
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF38BDF8))
                 )
             }
         }
 
+        // Permissions Card
         item {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0x1CFFFFFF))
+                    .background(Color(0x18FFFFFF))
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -628,7 +751,7 @@ fun SettingsAndHistoryScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (batteryIgnored) Color(0xFF10B981) else Color(0xFF8B5CF6)
+                        containerColor = if (batteryIgnored) Color(0xFF10B981) else Color(0xFFA855F7)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -637,13 +760,14 @@ fun SettingsAndHistoryScreen(
             }
         }
 
+        // Chat History
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Recent History", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("Chat History", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 TextButton(onClick = onClearHistory) {
                     Text("Saaf Karein", color = Color(0xFFF87171))
                 }
@@ -654,14 +778,16 @@ fun SettingsAndHistoryScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0x16FFFFFF))
-                    .padding(12.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0x14FFFFFF))
+                    .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(16.dp))
+                    .padding(14.dp)
             ) {
-                Text(entry.timestamp, color = Color(0xFFA7A2C6), fontSize = 11.sp)
+                Text(entry.timestamp, color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                Spacer(modifier = Modifier.height(4.dp))
                 Text("Boss: ${entry.userSaid}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Text("Action: ${entry.action}", color = Color(0xFF34D399), fontSize = 12.sp)
-                Text("AI: ${entry.maxReply}", color = Color(0xFFE5E7EB), fontSize = 13.sp)
+                Text("Hey AI: ${entry.maxReply}", color = Color(0xFFE5E7EB), fontSize = 13.sp)
             }
         }
     }
@@ -698,4 +824,10 @@ private fun startMaxBackgroundService(context: Context) {
     } catch (_: Exception) {
     }
 }
-           
+
+private fun stopMaxBackgroundService(context: Context) {
+    try {
+        context.stopService(Intent(context, MaxService::class.java))
+    } catch (_: Exception) {
+    }
+}
