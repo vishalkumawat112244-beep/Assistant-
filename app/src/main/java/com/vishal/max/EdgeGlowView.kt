@@ -18,7 +18,7 @@ class EdgeGlowView(context: Context) : View(context) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(248, 8, 10, 16)
+        color = Color.argb(250, 8, 10, 16)
     }
 
     private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -66,7 +66,6 @@ class EdgeGlowView(context: Context) : View(context) {
         val d = resources.displayMetrics.density
         val t = (System.currentTimeMillis() % 100000L) / 1000f
 
-        // Bilkul top edge se chipka hua black Dynamic Island pill (punch-hole camera iske andar sama jayega)
         val capW = w * 0.66f
         val capH = 44f * d
         val left = (w - capW) * 0.5f
@@ -89,7 +88,6 @@ class EdgeGlowView(context: Context) : View(context) {
         auraPaint.alpha = 75
         canvas.drawRoundRect(capsuleRect, radius, radius, auraPaint)
 
-        // Peeche poora Black background
         canvas.drawRoundRect(capsuleRect, radius, radius, bgPaint)
 
         canvas.save()
@@ -97,7 +95,6 @@ class EdgeGlowView(context: Context) : View(context) {
         clipPath.addRoundRect(capsuleRect, radius, radius, Path.Direction.CW)
         canvas.clipPath(clipPath)
 
-        // Andar chalti hui rainbow voice waves
         val cy = capsuleRect.centerY() + (4f * d)
         val usableW = capsuleRect.width() - (16f * d)
         val startX = capsuleRect.left + (8f * d)
