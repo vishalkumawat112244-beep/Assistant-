@@ -17,8 +17,10 @@ android {
 
         val groqKey = System.getenv("GROQ_API_KEY") ?: ""
         val cartesiaKey = System.getenv("CARTESIA_API_KEY") ?: ""
+        val geminiKey = System.getenv("GEMINI_API_KEY") ?: ""
         buildConfigField("String", "GROQ_API_KEY", "\"$groqKey\"")
         buildConfigField("String", "CARTESIA_API_KEY", "\"$cartesiaKey\"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiKey\"")
     }
 
     buildTypes {
