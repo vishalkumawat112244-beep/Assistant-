@@ -57,9 +57,9 @@ class MaxBrain(private val context: Context) {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(22, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
     private val systemPrompt = """
@@ -143,10 +143,10 @@ Actions:
         val chunks = splitIntoShortChunks(clean)
         for (chunk in chunks) {
             val audioBytes: ByteArray? = if (useCartesia) {
-                fetchCartesiaHindiFemaleAudio(chunk)
+                fetchCartesiaHindiFemaleAudio(chunk) ?: fetchGoogleTranslateHindiMp3(chunk)
             } else {
                 MaxService.lastDebugStatus.value = "Normal Cloud Voice Active"
-                fetchAditiIndianFemaleMp3(chunk) ?: fetchGoogleTranslateHindiMp3(chunk)
+                fetchGoogleTranslateHindiMp3(chunk) ?: fetchAditiIndianFemaleMp3(chunk)
             }
 
             if (audioBytes != null && audioBytes.size > 300) {
@@ -345,16 +345,13 @@ Actions:
     }
 
     suspend fun thinkWithTextCommand(commandText: String, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
-        // Layer 1: Instant Offline Local Router (0 API calls)
         parseLocalInstantCommand(commandText)?.let { return@withContext it }
 
-        // Layer 2: Gemini Free API Primary Brain (handles any new/custom task without "no")
         val geminiKey = getGeminiKey()
         if (geminiKey.isNotBlank()) {
             planWithGeminiBrain(geminiKey, commandText, memoryContext)?.let { return@withContext it }
         }
 
-        // Layer 3: Groq Backup Brain
         val apiKey = getGroqKey()
         if (apiKey.isNotBlank()) {
             return@withContext planWithUniversalBrain(apiKey, commandText, memoryContext)
@@ -395,7 +392,7 @@ Actions:
             return BrainDecision(normalized, "chat", "", "", getStorageReport())
         }
 
-        // WhatsApp Location Share (checked BEFORE system Location setting)
+        // WhatsApp Location Share
         if (lower.contains("whatsapp") && lower.contains("location")) {
             val locRegex = Regex("(?i)whatsapp\\s+(?:par|pe|mein|se)?\\s*(.+?)\\s+(?:ko|को)\\s+.*location")
             val match = locRegex.find(normalized)
@@ -498,7 +495,7 @@ Actions:
                     appName,
                     "",
                     "Play Store से $appName डाउनलोड कर रही हूँ।",
-                     listOf(BrainStep("playstore_install", appName, ""))
+                    listOf(BrainStep("playstore_install", appName, ""))
                 )
             }
         }
@@ -862,10 +859,8 @@ Actions:
     }
 
     fun askAgentJson(prompt: String): String {
-        // Primary: Gemini Free API (1,500 requests/day)
         askGeminiRaw("Return ONLY a valid JSON object.\n$prompt")?.let { return it }
 
-        // Backup: Groq API
         val apiKey = getGroqKey()
         if (apiKey.isBlank()) return "{\"action\":\"fail\",\"reason\":\"API key missing\"}"
 
@@ -988,7 +983,7 @@ Actions:
         return ordered
     }
 
-     private fun transcribeWithGroqWhisper(apiKey: String, wavBytes: ByteArray): String {
+    private fun transcribeWithGroqWhisper(apiKey: String, wavBytes: ByteArray): String {
         val audioBody = wavBytes.toRequestBody("audio/wav".toMediaType())
         val multipart = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
