@@ -7,6 +7,7 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -53,7 +54,7 @@ class MaxOverlayController(
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Full-screen non-touchable rainbow edge glow
+        // 1. Full-screen edge glow extending into top camera cutout (theth upar tak)
         val edge = ScreenEdgeGlowView(context)
         val edgeParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -62,9 +63,15 @@ class MaxOverlayController(
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         // 2. Draggable floating animated robot mascot + speech bubble
         val dm = context.resources.displayMetrics
@@ -87,6 +94,10 @@ class MaxOverlayController(
             gravity = Gravity.TOP or Gravity.START
             x = savedX
             y = savedY
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         val robot = DraggableRobotView(context)
@@ -191,9 +202,13 @@ private class ScreenEdgeGlowView(context: Context) : View(context) {
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
+    private val shaderMatrix = Matrix()
 
     private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
-        duration = 2800L
+        duration = 2600L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
         addUpdateListener {
@@ -217,10 +232,7 @@ private class ScreenEdgeGlowView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (!isGlowing || width == 0 || height == 0) return
 
-        val strokeW = (10f + voiceBoost * 10f) * resources.displayMetrics.density
-        glowPaint.strokeWidth = strokeW
-        glowPaint.maskFilter = BlurMaskFilter(strokeW * 0.9f, BlurMaskFilter.Blur.NORMAL)
-
+        val d = resources.displayMetrics.density
         val colors = intArrayOf(
             Color.parseColor("#00E5FF"),
             Color.parseColor("#D500F9"),
@@ -228,17 +240,30 @@ private class ScreenEdgeGlowView(context: Context) : View(context) {
             Color.parseColor("#2979FF"),
             Color.parseColor("#00E5FF")
         )
-        val matrix = android.graphics.Matrix().apply {
-            setRotate(phase, width / 2f, height / 2f)
-        }
+        shaderMatrix.reset()
+        shaderMatrix.setRotate(phase, width / 2f, height / 2f)
         val shader = SweepGradient(width / 2f, height / 2f, colors, null).apply {
-            setLocalMatrix(matrix)
+            setLocalMatrix(shaderMatrix)
         }
+
+        // Outer soft uniform aura on all 4 sides (top, bottom, left, right equal)
+        val outerStroke = (16f + voiceBoost * 8f) * d
+        glowPaint.strokeWidth = outerStroke
+        glowPaint.maskFilter = BlurMaskFilter(14f * d, BlurMaskFilter.Blur.NORMAL)
         glowPaint.shader = shader
 
-        val pad = strokeW * 0.45f
-        val radius = 28f * resources.displayMetrics.density
-        canvas.drawRoundRect(pad, pad, width - pad, height - pad, radius, radius, glowPaint)
+        val outerPad = outerStroke * 0.35f
+        val radius = 34f * d
+        canvas.drawRoundRect(outerPad, outerPad, width - outerPad, height - outerPad, radius, radius, glowPaint)
+
+        // Inner crisp bright neon edge on all 4 sides including top camera edge
+        val innerStroke = (5.5f + voiceBoost * 2.5f) * d
+        corePaint.strokeWidth = innerStroke
+        corePaint.maskFilter = BlurMaskFilter(3f * d, BlurMaskFilter.Blur.NORMAL)
+        corePaint.shader = shader
+
+        val innerPad = innerStroke * 0.5f
+        canvas.drawRoundRect(innerPad, innerPad, width - innerPad, height - innerPad, radius, radius, corePaint)
     }
 
     override fun onDetachedFromWindow() {
@@ -307,7 +332,6 @@ private class DraggableRobotView(context: Context) : View(context) {
             canvas.drawText(display, cx, bTop + bh * 0.66f, paint)
         }
 
-        // Subtle head tilt when listening or speaking
         val tiltAngle = when (mood) {
             RobotMood.LISTENING -> sin(tick * 2.5f) * 5f
             RobotMood.SPEAKING -> sin(tick * 4.5f) * 4f
@@ -318,13 +342,9 @@ private class DraggableRobotView(context: Context) : View(context) {
         canvas.save()
         canvas.rotate(tiltAngle, cx, headCy)
 
-        // 2. Outer Neon Aura behind robot
-        val auraAlpha = if (mood == RobotMood.IDLE) 70 else (140 + (amplitude * 90).toInt()).coerceAtMost(230)
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(auraAlpha, 0, 229, 255)
-        canvas.drawCircle(cx, headCy, headR + (6f + amplitude * 5f) * d, paint)
+        // (Cyan circle behind robot removed as requested!)
 
-        // 3. Antenna + Glowing Cyan Orb
+        // 2. Antenna + Glowing Cyan Orb
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 3.5f * d
         paint.color = Color.parseColor("#1E293B")
@@ -336,7 +356,7 @@ private class DraggableRobotView(context: Context) : View(context) {
         paint.color = Color.parseColor("#00E5FF")
         canvas.drawCircle(antTipX, antTipY, (5.5f + if (mood == RobotMood.THINKING) sin(tick * 8f) * 1.5f else 0f) * d, paint)
 
-        // 4. Pink-Blue Glowing Headphones (Left & Right)
+        // 3. Pink-Blue Glowing Headphones (Left & Right)
         val earW = 11f * d
         val earH = 26f * d
         paint.color = Color.parseColor("#D500F9")
@@ -349,7 +369,7 @@ private class DraggableRobotView(context: Context) : View(context) {
         canvas.drawRoundRect(cx - headR - earW * 0.65f, headCy - earH / 2f, cx - headR + earW * 0.35f, headCy + earH / 2f, 8f * d, 8f * d, paint)
         canvas.drawRoundRect(cx + headR - earW * 0.35f, headCy - earH / 2f, cx + headR + earW * 0.65f, headCy + earH / 2f, 8f * d, 8f * d, paint)
 
-        // 5. White Glossy Robot Helmet
+        // 4. White Glossy Robot Helmet
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(
             cx, headCy - headR, cx, headCy + headR,
@@ -359,7 +379,7 @@ private class DraggableRobotView(context: Context) : View(context) {
         canvas.drawRoundRect(cx - headR, headCy - headR * 0.92f, cx + headR, headCy + headR * 0.92f, 28f * d, 28f * d, paint)
         paint.shader = null
 
-        // 6. Forehead Blue Badge + White Crown
+        // 5. Forehead Blue Badge + White Crown
         val badgeW = 22f * d
         val badgeH = 12f * d
         paint.color = Color.parseColor("#2962FF")
@@ -379,14 +399,14 @@ private class DraggableRobotView(context: Context) : View(context) {
         paint.color = Color.WHITE
         canvas.drawPath(crownPath, paint)
 
-        // 7. Black Glossy Face Visor
+        // 6. Black Glossy Face Visor
         val visorW = headR * 1.48f
         val visorH = headR * 1.08f
         val visorTop = headCy - visorH * 0.38f
         paint.color = Color.parseColor("#070B14")
         canvas.drawRoundRect(cx - visorW / 2f, visorTop, cx + visorW / 2f, visorTop + visorH, 18f * d, 18f * d, paint)
 
-        // 8. Live Eye Movement + Blinking
+        // 7. Live Eye Movement + Blinking
         val lookOffsetX = when (mood) {
             RobotMood.LISTENING -> sin(tick * 2.2f) * (3.5f * d)
             RobotMood.THINKING -> cos(tick * 3.5f) * (4.5f * d)
@@ -395,7 +415,6 @@ private class DraggableRobotView(context: Context) : View(context) {
         }
         val lookOffsetY = if (mood == RobotMood.THINKING) -2.5f * d else 0f
 
-        // Natural blink every ~3.5 seconds
         val blinkCycle = (tick % 6.0f)
         val isBlinking = blinkCycle > 5.75f
 
@@ -409,11 +428,9 @@ private class DraggableRobotView(context: Context) : View(context) {
         paint.color = Color.parseColor("#00F0FF")
 
         if (isBlinking) {
-            // Closed blink line
             canvas.drawLine(leftEyeX - 6f * d, eyeY, leftEyeX + 6f * d, eyeY, paint)
             canvas.drawLine(rightEyeX - 6f * d, eyeY, rightEyeX + 6f * d, eyeY, paint)
         } else {
-            // Happy glowing curved eyes (^ ^) matching your photo
             eyePath.reset()
             eyePath.moveTo(leftEyeX - 6.5f * d, eyeY + 2f * d)
             eyePath.quadTo(leftEyeX, eyeY - 6.5f * d, leftEyeX + 6.5f * d, eyeY + 2f * d)
@@ -425,7 +442,7 @@ private class DraggableRobotView(context: Context) : View(context) {
             canvas.drawPath(eyePath, paint)
         }
 
-        // 9. Live Lip-Sync Mouth Movement (opens & closes when speaking!)
+        // 8. Live Lip-Sync Mouth Movement
         val mouthX = cx + lookOffsetX * 0.7f
         val mouthY = visorTop + visorH * 0.74f
         paint.style = Paint.Style.FILL
@@ -438,11 +455,9 @@ private class DraggableRobotView(context: Context) : View(context) {
             mouthRect.set(mouthX - mW, mouthY - mH, mouthX + mW, mouthY + mH)
             canvas.drawOval(mouthRect, paint)
         } else if (mood == RobotMood.LISTENING) {
-            // Curious small 'o' mouth while listening
             mouthRect.set(mouthX - 4.2f * d, mouthY - 3.5f * d, mouthX + 4.2f * d, mouthY + 3.5f * d)
             canvas.drawOval(mouthRect, paint)
         } else {
-            // Cute glowing smile matching your photo
             mouthRect.set(mouthX - 7f * d, mouthY - 5f * d, mouthX + 7f * d, mouthY + 4.5f * d)
             canvas.drawArc(mouthRect, 15f, 150f, true, paint)
         }
