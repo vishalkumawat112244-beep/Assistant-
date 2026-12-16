@@ -31,6 +31,8 @@ class WakeWordEngine(
     private var workerThread: Thread? = null
     private var voskModel: Model? = null
 
+    fun getSharedModel(): Model? = voskModel
+
     fun start() {
         if (isRunning) {
             isPaused = false
@@ -87,7 +89,7 @@ class WakeWordEngine(
                             }
                             recorder = null
                         }
-                        Thread.sleep(180L)
+                        Thread.sleep(150L)
                         continue
                     }
 
@@ -105,11 +107,11 @@ class WakeWordEngine(
                                 recorder = ar
                             } else {
                                 ar.release()
-                                Thread.sleep(500L)
+                                Thread.sleep(400L)
                                 continue
                             }
                         } catch (_: Exception) {
-                            Thread.sleep(500L)
+                            Thread.sleep(400L)
                             continue
                         }
                     }
@@ -141,7 +143,7 @@ class WakeWordEngine(
                             }
                         }
                     } else {
-                        Thread.sleep(40L)
+                        Thread.sleep(30L)
                     }
                 }
 
@@ -214,7 +216,6 @@ class WakeWordEngine(
         val checkFile = File(targetDir, "conf/mfcc.conf")
         if (checkFile.exists()) return targetDir
 
-        // 1. Pehle check karein agar assets mein model pehle se maujood ho
         try {
             val assetList = context.assets.list("") ?: emptyArray()
             val modelAssetName = assetList.firstOrNull { it.startsWith("model") || it.startsWith("vosk") }
@@ -225,7 +226,6 @@ class WakeWordEngine(
         } catch (_: Exception) {
         }
 
-        // 2. Agar assets mein nahi hai, toh automatic internet se download aur unzip karein (~40MB)
         val zipFile = File(context.cacheDir, "vosk_small_en.zip")
         val downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
 
