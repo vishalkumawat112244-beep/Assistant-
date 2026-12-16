@@ -4,10 +4,12 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 data class AgentStepResult(
@@ -19,6 +21,7 @@ class MaxAccessibilityService : AccessibilityService() {
 
     companion object {
         var instance: MaxAccessibilityService? = null
+        val activeAgent = MutableStateFlow("")
 
         @Volatile
         var lastToastMessage: String = ""
@@ -46,6 +49,7 @@ class MaxAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        activeAgent.value = ""
         super.onDestroy()
     }
 
@@ -119,39 +123,40 @@ class MaxAccessibilityService : AccessibilityService() {
     suspend fun executeSingle(goal: String, brain: MaxBrain, maxSteps: Int = 14): AgentStepResult {
         val completedHistory = mutableListOf<String>()
         val startTimestamp = System.currentTimeMillis()
+        activeAgent.value = goal
 
-        for (step in 1..maxSteps) {
-            // Check if a completion toast appeared recently (e.g., "Image downloaded", "Saved", "Sent")
-            if (lastToastTime > startTimestamp && completedHistory.isNotEmpty()) {
-                val toastLower = lastToastMessage.lowercase()
-                if (toastLower.contains("downloaded") ||
-                    toastLower.contains("saved") ||
-                    toastLower.contains("sent") ||
-                    toastLower.contains("installed")
-                ) {
-                    return AgentStepResult(true, "Completed: $lastToastMessage")
+        try {
+            for (step in 1..maxSteps) {
+                if (lastToastTime > startTimestamp && completedHistory.isNotEmpty()) {
+                    val toastLower = lastToastMessage.lowercase()
+                    if (toastLower.contains("downloaded") ||
+                        toastLower.contains("saved") ||
+                        toastLower.contains("sent") ||
+                        toastLower.contains("installed")
+                    ) {
+                        return AgentStepResult(true, "Completed: $lastToastMessage")
+                    }
                 }
-            }
 
-            val root = rootInActiveWindow
-            if (root == null) {
-                delay(650L)
-                continue
-            }
+                val root = rootInActiveWindow
+                if (root == null) {
+                    delay(650L)
+                    continue
+                }
 
-            val elements = mutableListOf<UiElement>()
-            collectUiElements(root, elements)
-            val uiDump = elements.take(42).joinToString("\n") { el ->
-                "[${el.id}] (${el.cx},${el.cy}) ${el.role}: \"${el.label}\""
-            }
+                val elements = mutableListOf<UiElement>()
+                collectUiElements(root, elements)
+                val uiDump = elements.take(42).joinToString("\n") { el ->
+                    "[${el.id}] (${el.cx},${el.cy}) ${el.role}: \"${el.label}\""
+                }
 
-            val historyBlock = if (completedHistory.isEmpty()) {
-                "None yet"
-            } else {
-                completedHistory.joinToString(" -> ")
-            }
+                val historyBlock = if (completedHistory.isEmpty()) {
+                    "None yet"
+                } else {
+                    completedHistory.joinToString(" -> ")
+                }
 
-            val prompt = """
+                val prompt = """
 Goal: $goal
 Steps ALREADY performed (DO NOT repeat these taps!): $historyBlock
 Current UI elements:
@@ -168,74 +173,78 @@ Rules:
 - {"action":"done","reason":"Task completed"}
 """.trimIndent()
 
-            val rawJson = brain.askAgentJson(prompt)
-            val parsed = parseAgentJson(rawJson)
-                ?: return AgentStepResult(false, "स्क्रीन समझने में थोड़ी दिक्कत आई बॉस।")
+                val rawJson = brain.askAgentJson(prompt)
+                val parsed = parseAgentJson(rawJson)
+                    ?: return AgentStepResult(false, "स्क्रीन समझने में थोड़ी दिक्कत आई बॉस।")
 
-            val act = parsed.optString("action", "fail")
-            val reason = parsed.optString("reason", "Working")
+                val act = parsed.optString("action", "fail")
+                val reason = parsed.optString("reason", "Working")
 
-            when (act) {
-                "done" -> return AgentStepResult(true, reason.ifBlank { "काम पूरा हो गया!" })
-                "fail" -> return AgentStepResult(false, reason.ifBlank { "काम पूरा नहीं हो पाया।" })
-                "tap" -> {
-                    val id = parsed.optInt("id", -1)
-                    val targetEl = elements.firstOrNull { it.id == id }
-                    if (targetEl != null) {
-                        val stepSig = "tap:${targetEl.label.ifBlank { id.toString() }}"
-                        if (completedHistory.count { it == stepSig } >= 2) {
-                            return AgentStepResult(true, "काम पूरा हो गया!")
-                        }
-                        completedHistory.add(stepSig)
-                        if (!targetEl.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                            performTap(targetEl.cx.toFloat(), targetEl.cy.toFloat())
-                        }
-                        // If user goal was download/save and we just tapped download/save, wait and finish cleanly!
-                        val lblLower = targetEl.label.lowercase()
-                        if (lblLower.contains("download") || lblLower.contains("save image")) {
-                            delay(1600L)
-                            return AgentStepResult(true, "Download completed")
+                when (act) {
+                    "done" -> return AgentStepResult(true, reason.ifBlank { "काम पूरा हो गया!" })
+                    "fail" -> return AgentStepResult(false, reason.ifBlank { "काम पूरा नहीं हो पाया।" })
+                    "tap" -> {
+                        val id = parsed.optInt("id", -1)
+                        val targetEl = elements.firstOrNull { it.id == id }
+                        if (targetEl != null) {
+                            val stepSig = "tap:${targetEl.label.ifBlank { id.toString() }}"
+                            if (completedHistory.count { it == stepSig } >= 2) {
+                                return AgentStepResult(true, "काम पूरा हो गया!")
+                            }
+                            completedHistory.add(stepSig)
+                            if (!targetEl.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                performTap(targetEl.cx.toFloat(), targetEl.cy.toFloat())
+                            }
+                            val lblLower = targetEl.label.lowercase()
+                            if (lblLower.contains("download") || lblLower.contains("save image")) {
+                                delay(1600L)
+                                return AgentStepResult(true, "Download completed")
+                            }
                         }
                     }
-                }
-                "type" -> {
-                    val id = parsed.optInt("id", -1)
-                    val text = parsed.optString("text", "")
-                    val targetEl = elements.firstOrNull { it.id == id }
-                    if (targetEl != null && text.isNotEmpty()) {
-                        completedHistory.add("type:$text")
-                        targetEl.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                        val args = Bundle().apply {
-                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                    "type" -> {
+                        val id = parsed.optInt("id", -1)
+                        val text = parsed.optString("text", "")
+                        val targetEl = elements.firstOrNull { it.id == id }
+                        if (targetEl != null && text.isNotEmpty()) {
+                            completedHistory.add("type:$text")
+                            targetEl.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                            val args = Bundle().apply {
+                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                            }
+                            if (!targetEl.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                                performTap(targetEl.cx.toFloat(), targetEl.cy.toFloat())
+                                delay(250L)
+                                targetEl.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                            }
+                            delay(350L)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                targetEl.node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                            }
                         }
-                        if (!targetEl.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                            performTap(targetEl.cx.toFloat(), targetEl.cy.toFloat())
-                            delay(250L)
-                            targetEl.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    }
+                    "scroll" -> {
+                        val dir = parsed.optString("direction", "down")
+                        completedHistory.add("scroll:$dir")
+                        val dm = resources.displayMetrics
+                        val cx = dm.widthPixels * 0.5f
+                        if (dir == "up") {
+                            performSwipe(cx, dm.heightPixels * 0.30f, cx, dm.heightPixels * 0.75f, 380L)
+                        } else {
+                            performSwipe(cx, dm.heightPixels * 0.75f, cx, dm.heightPixels * 0.30f, 380L)
                         }
-                        delay(350L)
-                        targetEl.node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)
+                    }
+                    "back" -> {
+                        completedHistory.add("back")
+                        performGlobalAction(GLOBAL_ACTION_BACK)
                     }
                 }
-                "scroll" -> {
-                    val dir = parsed.optString("direction", "down")
-                    completedHistory.add("scroll:$dir")
-                    val dm = resources.displayMetrics
-                    val cx = dm.widthPixels * 0.5f
-                    if (dir == "up") {
-                        performSwipe(cx, dm.heightPixels * 0.30f, cx, dm.heightPixels * 0.75f, 380L)
-                    } else {
-                        performSwipe(cx, dm.heightPixels * 0.75f, cx, dm.heightPixels * 0.30f, 380L)
-                    }
-                }
-                "back" -> {
-                    completedHistory.add("back")
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                }
+                delay(1050L)
             }
-            delay(1050L)
+            return AgentStepResult(true, "काम पूरा कर दिया है बॉस!")
+        } finally {
+            activeAgent.value = ""
         }
-        return AgentStepResult(true, "काम पूरा कर दिया है बॉस!")
     }
 
     private fun parseAgentJson(raw: String): JSONObject? {
