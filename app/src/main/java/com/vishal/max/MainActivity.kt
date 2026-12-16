@@ -482,7 +482,7 @@ fun HeyAiVoicelyApp() {
                             .border(1.dp, Color(0x28FFFFFF), CircleShape)
                             .clickable {
                                 brain.stopSpeaking()
-                                MaxAccessibilityService.instance?.activeAgent?.stopFlag = true
+                                MaxAccessibilityService.activeAgent.value = ""
                                 isListeningManual = false
                                 isProcessing = false
                                 hasConversation = false
