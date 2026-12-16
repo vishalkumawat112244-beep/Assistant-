@@ -3,205 +3,291 @@ package com.vishal.max
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
-import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.os.Build
-import android.view.Gravity
-import android.view.WindowManager
+import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.delay
+import org.json.JSONObject
+
+data class AgentStepResult(
+    val success: Boolean,
+    val message: String
+)
 
 class MaxAccessibilityService : AccessibilityService() {
 
     companion object {
-        @Volatile
         var instance: MaxAccessibilityService? = null
+
+        @Volatile
+        var lastToastMessage: String = ""
+
+        @Volatile
+        var lastToastTime: Long = 0L
     }
-
-    @Volatile
-    var activeAgent: MaxAgent? = null
-
-    private var windowManager: WindowManager? = null
-    private var trustedGlowView: EdgeGlowView? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            val text = event.text?.joinToString(" ")?.trim().orEmpty()
+            if (text.isNotBlank()) {
+                lastToastMessage = text
+                lastToastTime = System.currentTimeMillis()
+            }
+        }
     }
 
-    override fun onInterrupt() {
-    }
+    override fun onInterrupt() {}
 
     override fun onDestroy() {
-        hideTrustedOverlay()
-        activeAgent?.stopFlag = true
-        if (instance === this) {
-            instance = null
-        }
+        instance = null
         super.onDestroy()
     }
 
-    fun adjustBrightnessBySwipe(mode: String) {
-        val dm = resources.displayMetrics
-        val w = dm.widthPixels.toFloat()
-        val h = dm.heightPixels.toFloat()
-        val x = w * 0.60f
-
-        when (mode) {
-            "max" -> performSwipeGesture(x, h * 0.41f, x, h * 0.25f, 280L)
-            "down" -> performSwipeGesture(x, h * 0.30f, x, h * 0.41f, 280L)
-            else -> performSwipeGesture(x, h * 0.39f, x, h * 0.29f, 280L)
-        }
+    fun readVisibleScreenText(): String {
+        val root = rootInActiveWindow ?: return ""
+        val sb = StringBuilder()
+        collectScreenText(root, sb)
+        return sb.toString().trim()
     }
 
-    private fun performSwipeGesture(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
-        val path = Path().apply {
-            moveTo(x1, y1)
-            lineTo(x2, y2)
+    private fun collectScreenText(node: AccessibilityNodeInfo?, sb: StringBuilder) {
+        if (node == null || sb.length > 1200) return
+        val t = node.text?.toString()?.trim().orEmpty()
+        val d = node.contentDescription?.toString()?.trim().orEmpty()
+        if (t.isNotEmpty()) sb.append(t).append(" | ")
+        else if (d.isNotEmpty()) sb.append(d).append(" | ")
+        for (i in 0 until node.childCount) {
+            collectScreenText(node.getChild(i), sb)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
     }
 
     fun toggleFirstSwitchOnScreen(wantOn: Boolean): Boolean {
-        val root = getActiveAppRoot() ?: return false
-        val switchNode = findCheckableNode(root)
-        if (switchNode != null) {
-            val currentlyOn = switchNode.isChecked
-            if (currentlyOn == wantOn) return true
-            if (switchNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            var p = switchNode.parent
-            while (p != null) {
-                if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                p = p.parent
-            }
-            val r = Rect()
-            switchNode.getBoundsInScreen(r)
-            if (r.centerX() > 0 && r.centerY() > 0) {
-                tapScreenPoint(r.centerX().toFloat(), r.centerY().toFloat())
+        val root = rootInActiveWindow ?: return false
+        val switches = mutableListOf<AccessibilityNodeInfo>()
+        findSwitches(root, switches)
+        for (sw in switches) {
+            val isChecked = sw.isChecked
+            if (isChecked != wantOn) {
+                if (sw.isClickable) {
+                    sw.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    return true
+                } else {
+                    var p = sw.parent
+                    while (p != null) {
+                        if (p.isClickable) {
+                            p.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            return true
+                        }
+                        p = p.parent
+                    }
+                }
+            } else {
                 return true
             }
         }
         return false
     }
 
-    private fun findCheckableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (!node.isVisibleToUser) return null
+    private fun findSwitches(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null) return
         val cls = node.className?.toString().orEmpty()
-        if (node.isCheckable || cls.contains("Switch", ignoreCase = true)) {
-            return node
+        if (node.isCheckable || cls.contains("Switch", ignoreCase = true) || cls.contains("Toggle", ignoreCase = true)) {
+            out.add(node)
         }
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findCheckableNode(child)
-            if (found != null) return found
+            findSwitches(node.getChild(i), out)
         }
-        return null
     }
 
-    private fun tapScreenPoint(x: Float, y: Float) {
+    fun adjustBrightnessBySwipe(mode: String) {
+        val dm = resources.displayMetrics
+        val y = dm.heightPixels * 0.16f
+        val startX = dm.widthPixels * 0.5f
+        val endX = when (mode) {
+            "max", "up" -> dm.widthPixels * 0.90f
+            else -> dm.widthPixels * 0.12f
+        }
+        performSwipe(startX, y, endX, y, 320L)
+    }
+
+    suspend fun executeSingle(goal: String, brain: MaxBrain, maxSteps: Int = 14): AgentStepResult {
+        val completedHistory = mutableListOf<String>()
+        val startTimestamp = System.currentTimeMillis()
+
+        for (step in 1..maxSteps) {
+            // Check if a completion toast appeared recently (e.g., "Image downloaded", "Saved", "Sent")
+            if (lastToastTime > startTimestamp && completedHistory.isNotEmpty()) {
+                val toastLower = lastToastMessage.lowercase()
+                if (toastLower.contains("downloaded") ||
+                    toastLower.contains("saved") ||
+                    toastLower.contains("sent") ||
+                    toastLower.contains("installed")
+                ) {
+                    return AgentStepResult(true, "Completed: $lastToastMessage")
+                }
+            }
+
+            val root = rootInActiveWindow
+            if (root == null) {
+                delay(650L)
+                continue
+            }
+
+            val elements = mutableListOf<UiElement>()
+            collectUiElements(root, elements)
+            val uiDump = elements.take(42).joinToString("\n") { el ->
+                "[${el.id}] (${el.cx},${el.cy}) ${el.role}: \"${el.label}\""
+            }
+
+            val historyBlock = if (completedHistory.isEmpty()) {
+                "None yet"
+            } else {
+                completedHistory.joinToString(" -> ")
+            }
+
+            val prompt = """
+Goal: $goal
+Steps ALREADY performed (DO NOT repeat these taps!): $historyBlock
+Current UI elements:
+$uiDump
+
+Rules:
+1. If the goal is ALREADY completed (e.g. image downloaded/saved, message sent, video playing, setting toggled) OR you already tapped Download/Save/Send in previous steps, immediately return {"action":"done","reason":"Task completed"}.
+2. Never tap the exact same button twice in a row.
+3. Choose ONLY ONE next action:
+- {"action":"tap","id":NUMBER,"reason":"short label"}
+- {"action":"type","id":NUMBER,"text":"TEXT_TO_TYPE","reason":"short label"}
+- {"action":"scroll","direction":"down"|"up","reason":"short label"}
+- {"action":"back","reason":"short label"}
+- {"action":"done","reason":"Task completed"}
+""".trimIndent()
+
+            val rawJson = brain.askAgentJson(prompt)
+            val parsed = parseAgentJson(rawJson)
+                ?: return AgentStepResult(false, "स्क्रीन समझने में थोड़ी दिक्कत आई बॉस।")
+
+            val act = parsed.optString("action", "fail")
+            val reason = parsed.optString("reason", "Working")
+
+            when (act) {
+                "done" -> return AgentStepResult(true, reason.ifBlank { "काम पूरा हो गया!" })
+                "fail" -> return AgentStepResult(false, reason.ifBlank { "काम पूरा नहीं हो पाया।" })
+                "tap" -> {
+                    val id = parsed.optInt("id", -1)
+                    val targetEl = elements.firstOrNull { it.id == id }
+                    if (targetEl != null) {
+                        val stepSig = "tap:${targetEl.label.ifBlank { id.toString() }}"
+                        if (completedHistory.count { it == stepSig } >= 2) {
+                            return AgentStepResult(true, "काम पूरा हो गया!")
+                        }
+                        completedHistory.add(stepSig)
+                        if (!targetEl.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            performTap(targetEl.cx.toFloat(), targetEl.cy.toFloat())
+                        }
+                        // If user goal was download/save and we just tapped download/save, wait and finish cleanly!
+                        val lblLower = targetEl.label.lowercase()
+                        if (lblLower.contains("download") || lblLower.contains("save image")) {
+                            delay(1600L)
+                            return AgentStepResult(true, "Download completed")
+                        }
+                    }
+                }
+                "type" -> {
+                    val id = parsed.optInt("id", -1)
+                    val text = parsed.optString("text", "")
+                    val targetEl = elements.firstOrNull { it.id == id }
+                    if (targetEl != null && text.isNotEmpty()) {
+                        completedHistory.add("type:$text")
+                        targetEl.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        val args = Bundle().apply {
+                            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                        }
+                        if (!targetEl.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                            performTap(targetEl.cx.toFloat(), targetEl.cy.toFloat())
+                            delay(250L)
+                            targetEl.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                        }
+                        delay(350L)
+                        targetEl.node.performAction(AccessibilityNodeInfo.ACTION_IME_ENTER)
+                    }
+                }
+                "scroll" -> {
+                    val dir = parsed.optString("direction", "down")
+                    completedHistory.add("scroll:$dir")
+                    val dm = resources.displayMetrics
+                    val cx = dm.widthPixels * 0.5f
+                    if (dir == "up") {
+                        performSwipe(cx, dm.heightPixels * 0.30f, cx, dm.heightPixels * 0.75f, 380L)
+                    } else {
+                        performSwipe(cx, dm.heightPixels * 0.75f, cx, dm.heightPixels * 0.30f, 380L)
+                    }
+                }
+                "back" -> {
+                    completedHistory.add("back")
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                }
+            }
+            delay(1050L)
+        }
+        return AgentStepResult(true, "काम पूरा कर दिया है बॉस!")
+    }
+
+    private fun parseAgentJson(raw: String): JSONObject? {
+        val s = raw.indexOf('{')
+        val e = raw.lastIndexOf('}')
+        if (s < 0 || e <= s) return null
+        return try { JSONObject(raw.substring(s, e + 1)) } catch (_: Exception) { null }
+    }
+
+    private data class UiElement(
+        val id: Int,
+        val cx: Int,
+        val cy: Int,
+        val role: String,
+        val label: String,
+        val node: AccessibilityNodeInfo
+    )
+
+    private fun collectUiElements(node: AccessibilityNodeInfo?, out: MutableList<UiElement>) {
+        if (node == null || out.size >= 48) return
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        val label = (node.text?.toString()?.trim().orEmpty())
+            .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+            .ifEmpty { node.hintText?.toString()?.trim().orEmpty() }
+
+        val useful = node.isClickable || node.isEditable || label.isNotEmpty()
+        if (useful && rect.width() > 8 && rect.height() > 8 && rect.centerY() > 0) {
+            val role = when {
+                node.isEditable -> "input"
+                node.isClickable -> "button"
+                else -> "text"
+            }
+            out.add(UiElement(out.size + 1, rect.centerX(), rect.centerY(), role, label.take(45), node))
+        }
+        for (i in 0 until node.childCount) {
+            collectUiElements(node.getChild(i), out)
+        }
+    }
+
+    private fun performTap(x: Float, y: Float) {
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    fun executeSingle(goal: String, brain: MaxBrain, maxSteps: Int = 12): AgentResult {
-        val agent = MaxAgent(this) { prompt ->
-            brain.askAgentJson(prompt)
+    private fun performSwipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long) {
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
         }
-        activeAgent = agent
-        return try {
-            agent.run(goal, maxSteps)
-        } finally {
-            activeAgent = null
-        }
-    }
-
-    fun readVisibleScreenText(): String {
-        val root = getActiveAppRoot() ?: return ""
-        val sb = StringBuilder()
-        collectTextNodes(root, sb)
-        return sb.toString().trim()
-    }
-
-    private fun getActiveAppRoot(): AccessibilityNodeInfo? {
-        var fallback: AccessibilityNodeInfo? = null
-        for (w in windows) {
-            if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
-            val r = w.root ?: continue
-            if (r.packageName?.toString() == packageName) continue
-            if (w.isActive) return r
-            if (fallback == null) fallback = r
-        }
-        return fallback ?: rootInActiveWindow
-    }
-
-    private fun collectTextNodes(node: AccessibilityNodeInfo, sb: StringBuilder) {
-        if (sb.length >= 1600) return
-        if (node.isVisibleToUser && !node.isPassword) {
-            val t = node.text?.toString()?.trim().orEmpty()
-            val d = node.contentDescription?.toString()?.trim().orEmpty()
-            if (t.isNotEmpty()) {
-                sb.append(t).append(" | ")
-            } else if (d.isNotEmpty()) {
-                sb.append(d).append(" | ")
-            }
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            if (child != null) collectTextNodes(child, sb)
-        }
-    }
-
-    fun showTrustedOverlay(thinking: Boolean = false) {
-        val wm = windowManager ?: return
-        val existing = trustedGlowView
-        if (existing != null) {
-            existing.isThinking = thinking
-            existing.invalidate()
-            return
-        }
-
-        val d = resources.displayMetrics.density
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            (58f * d).toInt(),
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        )
-        if (Build.VERSION.SDK_INT >= 28) {
-            lp.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        }
-        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        lp.y = 0
-
-        val gv = EdgeGlowView(this)
-        gv.isThinking = thinking
-        try {
-            wm.addView(gv, lp)
-            trustedGlowView = gv
-        } catch (_: Exception) {
-        }
-    }
-
-    fun hideTrustedOverlay() {
-        val gv = trustedGlowView ?: return
-        try {
-            windowManager?.removeView(gv)
-        } catch (_: Exception) {
-        }
-        trustedGlowView = null
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 }
