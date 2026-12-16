@@ -54,7 +54,6 @@ class MaxOverlayController(
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Full-screen edge glow extending into top camera cutout (theth upar tak)
         val edge = ScreenEdgeGlowView(context)
         val edgeParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -73,11 +72,10 @@ class MaxOverlayController(
             }
         }
 
-        // 2. Draggable floating animated robot mascot + speech bubble
         val dm = context.resources.displayMetrics
         val density = dm.density
-        val boxW = (175 * density).toInt()
-        val boxH = (165 * density).toInt()
+        val boxW = (195 * density).toInt()
+        val boxH = (175 * density).toInt()
 
         val prefs = context.getSharedPreferences(MaxBrain.PREFS_NAME, Context.MODE_PRIVATE)
         val savedX = prefs.getInt("robot_x", dm.widthPixels - boxW - (12 * density).toInt())
@@ -246,7 +244,6 @@ private class ScreenEdgeGlowView(context: Context) : View(context) {
             setLocalMatrix(shaderMatrix)
         }
 
-        // Outer soft uniform aura on all 4 sides (top, bottom, left, right equal)
         val outerStroke = (16f + voiceBoost * 8f) * d
         glowPaint.strokeWidth = outerStroke
         glowPaint.maskFilter = BlurMaskFilter(14f * d, BlurMaskFilter.Blur.NORMAL)
@@ -256,7 +253,6 @@ private class ScreenEdgeGlowView(context: Context) : View(context) {
         val radius = 34f * d
         canvas.drawRoundRect(outerPad, outerPad, width - outerPad, height - outerPad, radius, radius, glowPaint)
 
-        // Inner crisp bright neon edge on all 4 sides including top camera edge
         val innerStroke = (5.5f + voiceBoost * 2.5f) * d
         corePaint.strokeWidth = innerStroke
         corePaint.maskFilter = BlurMaskFilter(3f * d, BlurMaskFilter.Blur.NORMAL)
@@ -273,9 +269,15 @@ private class ScreenEdgeGlowView(context: Context) : View(context) {
 }
 
 private class DraggableRobotView(context: Context) : View(context) {
+    @Volatile
     private var mood = RobotMood.IDLE
+
+    @Volatile
     private var bubbleText = ""
+
+    @Volatile
     private var amplitude = 0f
+
     private var tick = 0f
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -309,30 +311,46 @@ private class DraggableRobotView(context: Context) : View(context) {
         super.onDraw(canvas)
         val d = resources.displayMetrics.density
         val cx = width * 0.5f
-        val floatY = sin(tick * 1.6f) * (4f * d)
-        val headCy = height * 0.62f + floatY
-        val headR = 36f * d
+        val floatY = sin(tick * 1.6f) * (3.5f * d)
+        val headCy = height * 0.64f + floatY
+        val headR = 35f * d
 
-        // 1. Speech Bubble above robot when text is present
-        if (bubbleText.isNotBlank()) {
-            val display = if (bubbleText.length > 34) bubbleText.take(32) + "…" else bubbleText
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb(235, 255, 255, 255)
-            val bw = (width - 12f * d).coerceAtLeast(90f * d)
-            val bh = 30f * d
+        // 1. High-contrast Dark-Glass Speech Bubble (visible on both white & dark apps!)
+        val currentText = bubbleText
+        if (currentText.isNotBlank()) {
+            val clean = currentText.trim()
+            val lines = wrapIntoTwoLines(clean, 24)
+            val bh = if (lines.size > 1) 42f * d else 29f * d
+            val bw = (width - 8f * d).coerceAtLeast(100f * d)
             val bLeft = (width - bw) / 2f
-            val bTop = (headCy - headR - 46f * d).coerceAtLeast(4f * d)
+            val bTop = (headCy - headR - bh - 16f * d).coerceAtLeast(4f * d)
             bubbleRect.set(bLeft, bTop, bLeft + bw, bTop + bh)
+
+            paint.style = Paint.Style.FILL
+            paint.color = Color.parseColor("#E80F172A")
             canvas.drawRoundRect(bubbleRect, 14f * d, 14f * d, paint)
 
-            paint.color = Color.parseColor("#111827")
-            paint.textSize = 10.5f * d
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.4f * d
+            paint.color = Color.parseColor("#00E5FF")
+            canvas.drawRoundRect(bubbleRect, 14f * d, 14f * d, paint)
+
+            paint.style = Paint.Style.FILL
+            paint.color = Color.WHITE
+            paint.textSize = 10.2f * d
             paint.textAlign = Paint.Align.CENTER
             paint.isFakeBoldText = true
-            canvas.drawText(display, cx, bTop + bh * 0.66f, paint)
+
+            if (lines.size == 1) {
+                canvas.drawText(lines[0], cx, bTop + bh * 0.66f, paint)
+            } else {
+                canvas.drawText(lines[0], cx, bTop + 16f * d, paint)
+                canvas.drawText(lines[1], cx, bTop + 31f * d, paint)
+            }
         }
 
-        val tiltAngle = when (mood) {
+        val currentMood = mood
+        val tiltAngle = when (currentMood) {
             RobotMood.LISTENING -> sin(tick * 2.5f) * 5f
             RobotMood.SPEAKING -> sin(tick * 4.5f) * 4f
             RobotMood.THINKING -> cos(tick * 3.0f) * 6f
@@ -342,21 +360,19 @@ private class DraggableRobotView(context: Context) : View(context) {
         canvas.save()
         canvas.rotate(tiltAngle, cx, headCy)
 
-        // (Cyan circle behind robot removed as requested!)
-
         // 2. Antenna + Glowing Cyan Orb
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 3.5f * d
         paint.color = Color.parseColor("#1E293B")
         val antTipX = cx - 8f * d + sin(tick * 2.2f) * 2.5f * d
-        val antTipY = headCy - headR - 14f * d
+        val antTipY = headCy - headR - 13f * d
         canvas.drawLine(cx - 3f * d, headCy - headR + 2f * d, antTipX, antTipY, paint)
 
         paint.style = Paint.Style.FILL
         paint.color = Color.parseColor("#00E5FF")
-        canvas.drawCircle(antTipX, antTipY, (5.5f + if (mood == RobotMood.THINKING) sin(tick * 8f) * 1.5f else 0f) * d, paint)
+        canvas.drawCircle(antTipX, antTipY, (5.2f + if (currentMood == RobotMood.THINKING) sin(tick * 8f) * 1.5f else 0f) * d, paint)
 
-        // 3. Pink-Blue Glowing Headphones (Left & Right)
+        // 3. Pink-Blue Glowing Headphones
         val earW = 11f * d
         val earH = 26f * d
         paint.color = Color.parseColor("#D500F9")
@@ -407,13 +423,13 @@ private class DraggableRobotView(context: Context) : View(context) {
         canvas.drawRoundRect(cx - visorW / 2f, visorTop, cx + visorW / 2f, visorTop + visorH, 18f * d, 18f * d, paint)
 
         // 7. Live Eye Movement + Blinking
-        val lookOffsetX = when (mood) {
+        val lookOffsetX = when (currentMood) {
             RobotMood.LISTENING -> sin(tick * 2.2f) * (3.5f * d)
             RobotMood.THINKING -> cos(tick * 3.5f) * (4.5f * d)
             RobotMood.SPEAKING -> sin(tick * 1.8f) * (2.0f * d)
             RobotMood.IDLE -> sin(tick * 0.9f) * (2.5f * d)
         }
-        val lookOffsetY = if (mood == RobotMood.THINKING) -2.5f * d else 0f
+        val lookOffsetY = if (currentMood == RobotMood.THINKING) -2.5f * d else 0f
 
         val blinkCycle = (tick % 6.0f)
         val isBlinking = blinkCycle > 5.75f
@@ -442,19 +458,19 @@ private class DraggableRobotView(context: Context) : View(context) {
             canvas.drawPath(eyePath, paint)
         }
 
-        // 8. Live Lip-Sync Mouth Movement
+        // 8. Live Lip-Sync Mouth Movement (instant reset to smile when IDLE)
         val mouthX = cx + lookOffsetX * 0.7f
         val mouthY = visorTop + visorH * 0.74f
         paint.style = Paint.Style.FILL
         paint.color = Color.parseColor("#00F0FF")
 
-        if (mood == RobotMood.SPEAKING) {
+        if (currentMood == RobotMood.SPEAKING) {
             val wave = abs(sin(tick * 11f)) * 0.65f + amplitude * 0.55f
             val mW = (6.5f + wave * 3.5f) * d
             val mH = (2.2f + wave * 6.5f) * d
             mouthRect.set(mouthX - mW, mouthY - mH, mouthX + mW, mouthY + mH)
             canvas.drawOval(mouthRect, paint)
-        } else if (mood == RobotMood.LISTENING) {
+        } else if (currentMood == RobotMood.LISTENING) {
             mouthRect.set(mouthX - 4.2f * d, mouthY - 3.5f * d, mouthX + 4.2f * d, mouthY + 3.5f * d)
             canvas.drawOval(mouthRect, paint)
         } else {
@@ -463,6 +479,28 @@ private class DraggableRobotView(context: Context) : View(context) {
         }
 
         canvas.restore()
+    }
+
+    private fun wrapIntoTwoLines(text: String, maxCharsPerLine: Int): List<String> {
+        if (text.length <= maxCharsPerLine) return listOf(text)
+        val words = text.split(" ")
+        val line1 = StringBuilder()
+        val line2 = StringBuilder()
+        for (w in words) {
+            if (line2.isEmpty() && line1.length + w.length + 1 <= maxCharsPerLine) {
+                if (line1.isNotEmpty()) line1.append(" ")
+                line1.append(w)
+            } else {
+                if (line2.length + w.length + 1 <= maxCharsPerLine) {
+                    if (line2.isNotEmpty()) line2.append(" ")
+                    line2.append(w)
+                } else {
+                    if (line2.isNotEmpty()) line2.append("…")
+                    break
+                }
+            }
+        }
+        return if (line2.isEmpty()) listOf(line1.toString()) else listOf(line1.toString(), line2.toString())
     }
 
     override fun onDetachedFromWindow() {
