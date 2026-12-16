@@ -26,6 +26,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.vosk.Recognizer
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -148,20 +151,25 @@ class MaxService : Service() {
         speakingAnimJob?.cancel()
 
         try {
-            if (playBeep) {
-                brain.playInstantWakeBeep()
-            }
+            // 1. Show overlay immediately on Main thread (0ms lag!)
             isListeningNow.value = true
-            updateNotification("Hey AI • Sun rahi hoon...")
             overlayController?.show()
             overlayController?.updateState(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
+            updateNotification("Hey AI • Sun rahi hoon...")
 
-            val wavBytes = recordCommandWav()
+            // 2. Play beep & record on IO thread so UI/animations stay 60fps smooth!
+            val (wavBytes, liveVoskText) = withContext(Dispatchers.IO) {
+                if (playBeep) {
+                    brain.playInstantWakeBeep()
+                }
+                recordCommandWithLiveText()
+            }
             isListeningNow.value = false
 
             if (wavBytes != null && wavBytes.size > 3200) {
-                updateNotification("Hey AI • Soch rahi hoon...")
-                overlayController?.updateState(RobotMood.THINKING, "Soch rahi hoon...", 0.2f)
+                val previewText = liveVoskText.ifBlank { "Soch rahi hoon..." }
+                updateNotification("Hey AI • $previewText")
+                overlayController?.updateState(RobotMood.THINKING, previewText, 0.25f)
 
                 val historySnippet = "${lastUserTranscript.value} -> ${lastAssistantReply.value}"
                 val decision = brain.thinkWithGroqAudio(wavBytes, historySnippet)
@@ -179,18 +187,19 @@ class MaxService : Service() {
 
                     val finalReply = outcome.spokenOverride ?: decision.reply
                     lastAssistantReply.value = finalReply
-                    saveChatHistory(decision.userSaid, outcome.actionLog, finalReply)
 
                     startSpeakingLipSync(finalReply)
                     brain.speakText(finalReply)
                     speakingAnimJob?.cancel()
+                    overlayController?.updateState(RobotMood.IDLE, finalReply, 0f)
+                    delay(1400L)
                 }
             }
         } finally {
             speakingAnimJob?.cancel()
             isListeningNow.value = false
             isProcessingCommand = false
-            overlayController?.updateState(RobotMood.IDLE, "")
+            overlayController?.updateState(RobotMood.IDLE, "", 0f)
             updateNotification("Hey AI • Listening for 'Hey Siri'")
             syncWakeEngineWithPrefs()
         }
@@ -204,12 +213,12 @@ class MaxService : Service() {
                 val amp = if (step % 2 == 0) 0.85f else 0.35f
                 overlayController?.updateState(RobotMood.SPEAKING, replyText, amp)
                 step++
-                delay(120L)
+                delay(115L)
             }
         }
     }
 
-    private fun recordCommandWav(): ByteArray? {
+    private fun recordCommandWithLiveText(): Pair<ByteArray?, String> {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
@@ -226,23 +235,31 @@ class MaxService : Service() {
                 minBuf * 2
             )
         } catch (_: Exception) {
-            return null
+            return Pair(null, "")
         }
 
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
-            return null
+            return Pair(null, "")
+        }
+
+        // Reuse loaded offline Vosk model for real-time live captions (zero system beep!)
+        val liveRecognizer: Recognizer? = try {
+            wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat()) }
+        } catch (_: Exception) {
+            null
         }
 
         val pcmOut = ByteArrayOutputStream()
         val buf = ShortArray(minBuf / 2)
         var heardSpeech = false
         var silenceMs = 0L
+        var latestCaption = ""
         val startTime = System.currentTimeMillis()
 
         try {
             recorder.startRecording()
-            while (System.currentTimeMillis() - startTime < 7500L) {
+            while (System.currentTimeMillis() - startTime < 6500L) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read > 0) {
                     var maxAmp = 0
@@ -255,12 +272,27 @@ class MaxService : Service() {
                     }
                     pcmOut.write(byteBuf.array())
 
-                    val normAmp = (maxAmp / 12000f).coerceIn(0.15f, 1f)
-                    overlayController?.updateState(
-                        RobotMood.LISTENING,
-                        if (heardSpeech) "Sun rahi hoon..." else "Boliye Boss...",
-                        normAmp
-                    )
+                    // Extract live words as user speaks!
+                    if (liveRecognizer != null) {
+                        try {
+                            val isFinal = liveRecognizer.acceptWaveForm(buf, read)
+                            val jsonStr = if (isFinal) liveRecognizer.result else liveRecognizer.partialResult
+                            val obj = JSONObject(jsonStr)
+                            val spokenSoFar = (obj.optString("text", "").ifEmpty { obj.optString("partial", "") }).trim()
+                            if (spokenSoFar.isNotBlank()) {
+                                latestCaption = spokenSoFar
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+
+                    val normAmp = (maxAmp / 11000f).coerceIn(0.18f, 1f)
+                    val bubbleMsg = when {
+                        latestCaption.isNotBlank() -> latestCaption
+                        heardSpeech -> "Sun rahi hoon..."
+                        else -> "Boliye Boss..."
+                    }
+                    overlayController?.updateState(RobotMood.LISTENING, bubbleMsg, normAmp)
 
                     val chunkMs = (read * 1000L) / sampleRate
                     if (maxAmp > 950) {
@@ -268,8 +300,8 @@ class MaxService : Service() {
                         silenceMs = 0L
                     } else if (heardSpeech) {
                         silenceMs += chunkMs
-                        if (silenceMs >= 1150L) break
-                    } else if (System.currentTimeMillis() - startTime > 3800L) {
+                        if (silenceMs >= 950L) break
+                    } else if (System.currentTimeMillis() - startTime > 3600L) {
                         break
                     }
                 }
@@ -281,10 +313,14 @@ class MaxService : Service() {
                 recorder.release()
             } catch (_: Exception) {
             }
+            try {
+                liveRecognizer?.close()
+            } catch (_: Exception) {
+            }
         }
 
-        if (!heardSpeech) return null
-        return pcmToWav(pcmOut.toByteArray(), sampleRate)
+        if (!heardSpeech) return Pair(null, "")
+        return Pair(pcmToWav(pcmOut.toByteArray(), sampleRate), latestCaption)
     }
 
     private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
@@ -310,19 +346,6 @@ class MaxService : Service() {
             write(header)
             write(pcmData)
         }.toByteArray()
-    }
-
-    private fun saveChatHistory(userSaid: String, actionLog: String, reply: String) {
-        try {
-            val prefs = getSharedPreferences("max_chat_history", Context.MODE_PRIVATE)
-            val old = prefs.getString("entries", "").orEmpty()
-            val ts = java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.ENGLISH)
-                .format(java.util.Date())
-            val entry = "$ts|||$userSaid|||$actionLog|||$reply"
-            val updated = if (old.isBlank()) entry else "$entry\n$old"
-            prefs.edit().putString("entries", updated.lines().take(40).joinToString("\n")).apply()
-        } catch (_: Exception) {
-        }
     }
 
     private fun createNotificationChannel() {
