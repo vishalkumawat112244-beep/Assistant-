@@ -58,9 +58,16 @@ class MaxBrain(private val context: Context) {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(22, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(6, TimeUnit.SECONDS)
+        .build()
+
+    // Dedicated ultra-fast client for TTS voice so slow APIs never stall execution
+    private val fastVoiceClient = OkHttpClient.Builder()
+        .connectTimeout(2200, TimeUnit.MILLISECONDS)
+        .readTimeout(2800, TimeUnit.MILLISECONDS)
+        .writeTimeout(2200, TimeUnit.MILLISECONDS)
         .build()
 
     private val systemPrompt = """
@@ -116,11 +123,20 @@ Actions:
     fun playInstantWakeBeep() {
         try {
             val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 110)
-            Thread.sleep(120L)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 95)
+            Thread.sleep(105L)
             tg.release()
         } catch (_: Exception) {
         }
+    }
+
+    // Ultra-fast offline command check (0ms network delay!)
+    fun tryInstantOfflineMatch(offlineTranscript: String): BrainDecision? {
+        val cleaned = offlineTranscript
+            .replace(Regex("(?i)\\b(hey siri|hei siri|hey sri)\\b"), "")
+            .trim()
+        if (cleaned.length < 4) return null
+        return parseLocalInstantCommand(cleaned)
     }
 
     suspend fun speakText(text: String) = withContext(Dispatchers.IO) {
@@ -203,7 +219,7 @@ Actions:
             .build()
 
         return try {
-            client.newCall(req).execute().use { resp ->
+            fastVoiceClient.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val bytes = resp.body?.bytes()
                     if (bytes != null && bytes.size > 300) return bytes
@@ -229,11 +245,11 @@ Actions:
                 .post(formBody)
                 .build()
 
-            client.newCall(req).execute().use { resp ->
+            fastVoiceClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val mp3Url = JSONObject(resp.body?.string().orEmpty()).optString("URL", "").trim()
                 if (!mp3Url.startsWith("http")) return null
-                client.newCall(Request.Builder().url(mp3Url).get().build()).execute().use { audioResp ->
+                fastVoiceClient.newCall(Request.Builder().url(mp3Url).get().build()).execute().use { audioResp ->
                     if (!audioResp.isSuccessful) null else audioResp.body?.bytes()
                 }
             }
@@ -260,7 +276,7 @@ Actions:
             .build()
 
         return try {
-            client.newCall(req).execute().use { resp ->
+            fastVoiceClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) null else resp.body?.bytes()
             }
         } catch (_: Exception) {
@@ -419,13 +435,17 @@ Actions:
     private fun parseLocalInstantCommand(rawInput: String): BrainDecision? {
         val normalized = rawInput
             .replace(Regex("(?i)\\b(chet gpt|zgpt|chat gdp|chhat gpt|chatti paper)\\b"), "ChatGPT")
+            .replace(Regex("(?i)\\b(you tube|u tube|your tube)\\b"), "YouTube")
+            .replace(Regex("(?i)\\b(what's up|what's app|whats up|watsapp)\\b"), "WhatsApp")
             .replace("Mammi", "Mummy", ignoreCase = true)
             .replace("kool karo", "call karo", ignoreCase = true)
-            .replace("WatsApp", "WhatsApp", ignoreCase = true)
             .replace("Visal Kumaoht", "Vishal Kumawat", ignoreCase = true)
             .replace("play gero", "play karo", ignoreCase = true)
             .replace("play kero", "play karo", ignoreCase = true)
             .replace("send kero", "send karo", ignoreCase = true)
+            .replace("open kero", "open karo", ignoreCase = true)
+            .replace("open gero", "open karo", ignoreCase = true)
+            .replace("kolo", "kholo", ignoreCase = true)
             .trim()
 
         val lower = normalized.lowercase().replace("?", "").replace("।", "").replace(".", "").trim()
