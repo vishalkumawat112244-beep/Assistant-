@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.vosk.Recognizer
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -93,7 +95,8 @@ class MaxService : Service() {
 
         try {
             registerReceiver(callStateReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED))
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
 
         overlayController = MaxOverlayController(this) {
             serviceScope.launch {
@@ -192,25 +195,41 @@ class MaxService : Service() {
             overlayController?.updateState(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
             updateNotification("Hey AI • Sun rahi hoon...")
 
-            val wavBytes = withContext(Dispatchers.IO) {
+            val (wavBytes, offlineHeard) = withContext(Dispatchers.IO) {
                 if (playBeep) brain.playInstantWakeBeep()
-                recordCommandWavClean()
+                recordCommandFast()
             }
             isListeningNow.value = false
 
-            if (wavBytes != null && wavBytes.size > 3200) {
-                updateNotification("Hey AI • Samajh rahi hoon...")
-                overlayController?.updateState(RobotMood.THINKING, "Samajh rahi hoon...", 0.25f)
+            if (wavBytes != null && wavBytes.size > 2400) {
+                // 1. ULTRA-FAST PATH: Check if offline Vosk already caught an instant local command (0ms network wait!)
+                val instantDecision = if (offlineHeard.isNotBlank()) {
+                    brain.tryInstantOfflineMatch(offlineHeard)
+                } else {
+                    null
+                }
 
-                val historySnippet = "${lastUserTranscript.value} -> ${lastAssistantReply.value}"
-                val decision = brain.thinkWithGroqAudio(wavBytes, historySnippet)
+                val decision = if (instantDecision != null) {
+                    instantDecision
+                } else {
+                    overlayController?.updateState(RobotMood.THINKING, "Samajh rahi hoon...", 0.25f)
+                    val historySnippet = "${lastUserTranscript.value} -> ${lastAssistantReply.value}"
+                    brain.thinkWithGroqAudio(wavBytes, historySnippet)
+                }
 
                 if (decision.action != "silent" && decision.userSaid.isNotBlank()) {
                     lastUserTranscript.value = decision.userSaid
                     overlayController?.updateState(RobotMood.THINKING, decision.userSaid, 0.25f)
 
-                    // Make overlay completely pass-through during screen automation to avoid Android system alert dialog
+                    // Run action immediately & speak in parallel for zero perceived delay!
                     overlayController?.setPassThrough(true)
+                    val speakJob = serviceScope.launch {
+                        startSpeakingLipSync(decision.reply)
+                        brain.speakText(decision.reply)
+                        speakingAnimJob?.cancel()
+                        overlayController?.updateState(RobotMood.IDLE, "", 0f)
+                    }
+
                     val outcome = try {
                         executor.executeDecision(decision, brain)
                     } finally {
@@ -220,11 +239,18 @@ class MaxService : Service() {
                     val finalReply = outcome.spokenOverride ?: decision.reply
                     lastAssistantReply.value = finalReply
 
-                    startSpeakingLipSync(finalReply)
-                    brain.speakText(finalReply)
-                    speakingAnimJob?.cancel()
-                    overlayController?.updateState(RobotMood.IDLE, finalReply, 0f)
-                    delay(1400L)
+                    // If action produced a new completion message (e.g. screen agent done or notification read), speak it now
+                    if (outcome.spokenOverride != null && outcome.spokenOverride != decision.reply) {
+                        speakJob.cancel()
+                        brain.stopSpeaking()
+                        speakingAnimJob?.cancel()
+                        startSpeakingLipSync(finalReply)
+                        brain.speakText(finalReply)
+                        speakingAnimJob?.cancel()
+                        overlayController?.updateState(RobotMood.IDLE, "", 0f)
+                    } else {
+                        speakJob.join()
+                    }
                 }
             }
         } finally {
@@ -246,18 +272,18 @@ class MaxService : Service() {
                 val amp = if (step % 2 == 0) 0.85f else 0.35f
                 overlayController?.updateState(RobotMood.SPEAKING, replyText, amp)
                 step++
-                delay(115L)
+                delay(110L)
             }
         }
     }
 
-    private fun recordCommandWavClean(): ByteArray? {
+    private fun recordCommandFast(): Pair<ByteArray?, String> {
         val sampleRate = 16000
         val minBuf = AudioRecord.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(4096)
+        ).coerceAtLeast(3200)
 
         val recorder = try {
             AudioRecord(
@@ -268,23 +294,30 @@ class MaxService : Service() {
                 minBuf * 2
             )
         } catch (_: Exception) {
-            return null
+            return Pair(null, "")
         }
 
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
-            return null
+            return Pair(null, "")
+        }
+
+        val offlineRecognizer: Recognizer? = try {
+            wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat()) }
+        } catch (_: Exception) {
+            null
         }
 
         val pcmOut = ByteArrayOutputStream()
         val buf = ShortArray(minBuf / 2)
         var heardSpeech = false
         var silenceMs = 0L
+        var offlineTranscript = ""
         val startTime = System.currentTimeMillis()
 
         try {
             recorder.startRecording()
-            while (System.currentTimeMillis() - startTime < 6500L) {
+            while (System.currentTimeMillis() - startTime < 5500L) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read > 0) {
                     var maxAmp = 0
@@ -296,6 +329,17 @@ class MaxService : Service() {
                         if (a > maxAmp) maxAmp = a
                     }
                     pcmOut.write(byteBuf.array())
+
+                    if (offlineRecognizer != null) {
+                        try {
+                            val isFinal = offlineRecognizer.acceptWaveForm(buf, read)
+                            val jsonStr = if (isFinal) offlineRecognizer.result else offlineRecognizer.partialResult
+                            val obj = JSONObject(jsonStr)
+                            val txt = (obj.optString("text", "").ifEmpty { obj.optString("partial", "") }).trim()
+                            if (txt.isNotBlank()) offlineTranscript = txt
+                        } catch (_: Exception) {
+                        }
+                    }
 
                     val normAmp = (maxAmp / 11000f).coerceIn(0.18f, 1f)
                     overlayController?.updateState(
@@ -310,8 +354,9 @@ class MaxService : Service() {
                         silenceMs = 0L
                     } else if (heardSpeech) {
                         silenceMs += chunkMs
-                        if (silenceMs >= 950L) break
-                    } else if (System.currentTimeMillis() - startTime > 3600L) {
+                        // Trigger action just 450ms after user stops speaking!
+                        if (silenceMs >= 450L) break
+                    } else if (System.currentTimeMillis() - startTime > 3000L) {
                         break
                     }
                 }
@@ -321,11 +366,16 @@ class MaxService : Service() {
             try {
                 recorder.stop()
                 recorder.release()
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
+            try {
+                offlineRecognizer?.close()
+            } catch (_: Exception) {
+            }
         }
 
-        if (!heardSpeech) return null
-        return pcmToWav(pcmOut.toByteArray(), sampleRate)
+        if (!heardSpeech) return Pair(null, "")
+        return Pair(pcmToWav(pcmOut.toByteArray(), sampleRate), offlineTranscript)
     }
 
     private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
@@ -376,7 +426,10 @@ class MaxService : Service() {
     }
 
     override fun onDestroy() {
-        try { unregisterReceiver(callStateReceiver) } catch (_: Exception) {}
+        try {
+            unregisterReceiver(callStateReceiver)
+        } catch (_: Exception) {
+        }
         speakingAnimJob?.cancel()
         wakeEngine?.stop()
         brain.stopSpeaking()
