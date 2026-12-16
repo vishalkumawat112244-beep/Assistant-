@@ -1,13 +1,18 @@
 package com.vishal.max
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.provider.ContactsContract
 import android.provider.Settings
+import android.telecom.TelecomManager
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -55,30 +60,96 @@ class MaxActionExecutor(private val context: Context) {
                 if (opened) {
                     ExecutionOutcome("${step.target} khola")
                 } else {
-                    ExecutionOutcome("${step.target} nahi mila")
+                    ExecutionOutcome("${step.target} nahi mila", "बॉस, आपके फोन में ${step.target} ऐप नहीं मिली।")
                 }
             }
 
             "screen_agent" -> {
                 if (acc == null) {
-                    return ExecutionOutcome("Accessibility band hai")
+                    return ExecutionOutcome("Accessibility band hai", "बॉस, पहले सेटिंग्स से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए ना।")
                 }
                 val res = withContext(Dispatchers.IO) {
-                    acc.executeSingle(step.target, brain, 18)
+                    acc.executeSingle(step.target, brain, 14)
                 }
-                val spoken = if (res.success && res.message.length > 12) res.message else null
-                ExecutionOutcome(res.message, spoken)
+                val doneReply = if (res.success) {
+                    "लो बॉस, मैंने आपका काम पूरा कर दिया है!"
+                } else {
+                    res.message
+                }
+                ExecutionOutcome(res.message, doneReply)
+            }
+
+            "answer_call" -> {
+                var answered = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    try {
+                        val tm = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
+                        @Suppress("DEPRECATION")
+                        tm.acceptRingingCall()
+                        answered = true
+                    } catch (_: Exception) {}
+                }
+                if (!answered && acc != null) {
+                    val res = withContext(Dispatchers.IO) {
+                        acc.executeSingle("Tap Answer or Accept button to pick up the incoming call", brain, 4)
+                    }
+                    answered = res.success
+                }
+                if (step.target == "speaker") {
+                    delay(1200L)
+                    enableSpeakerphone(acc, brain)
+                }
+                ExecutionOutcome("Call answered (speaker=${step.target})")
+            }
+
+            "speaker_toggle" -> {
+                enableSpeakerphone(acc, brain)
+                ExecutionOutcome("Speaker ON")
+            }
+
+            "read_notification" -> {
+                val notif = MaxNotificationListener.latestNotification
+                if (notif == null) {
+                    ExecutionOutcome(
+                        "No notification",
+                        "बॉस, अभी कोई नया नोटिफ़िकेशन नहीं आया है—और अगर परमिशन बंद है तो ऐप से नोटिफ़िकेशन एक्सेस ऑन कर दीजिए ना!"
+                    )
+                } else {
+                    val spoken = "बॉस, ${notif.appLabel} पर ${notif.sender} का मैसेज आया है — ${notif.message}"
+                    ExecutionOutcome("Read notif from ${notif.sender}", spoken)
+                }
+            }
+
+            "reply_notification" -> {
+                val notif = MaxNotificationListener.latestNotification
+                if (notif == null) {
+                    ExecutionOutcome("No notif to reply", "बॉस, अभी कोई पिछला मैसेज नहीं दिख रहा जिस पर रिप्लाई करूँ।")
+                } else {
+                    val sentDirect = sendDirectNotificationReply(notif, step.target)
+                    if (sentDirect) {
+                        ExecutionOutcome(
+                            "Replied to ${notif.sender}",
+                            "लो बॉस, मैंने ${notif.sender} को रिप्लाई भेज दिया है!"
+                        )
+                    } else if (notif.packageName.contains("whatsapp")) {
+                        // Fallback to WhatsApp direct send
+                        return executeSingleStep(BrainStep("whatsapp", notif.sender, step.target), brain)
+                    } else {
+                        ExecutionOutcome("Reply unsupported", "बॉस, इस ऐप पर डायरेक्ट रिप्लाई का बटन नहीं है।")
+                    }
+                }
             }
 
             "ringer_mode" -> {
                 try {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    val mode = if (step.target.lowercase() == "vibrate") {
+                    am.ringerMode = if (step.target.lowercase() == "vibrate") {
                         AudioManager.RINGER_MODE_VIBRATE
                     } else {
                         AudioManager.RINGER_MODE_NORMAL
                     }
-                    am.ringerMode = mode
                     ExecutionOutcome("Ringer: ${step.target}")
                 } catch (_: Exception) {
                     ExecutionOutcome("Ringer mode blocked")
@@ -117,58 +188,24 @@ class MaxActionExecutor(private val context: Context) {
                         val res = withContext(Dispatchers.IO) {
                             acc.executeSingle("Tap on the first video result to play '$q'", brain, 6)
                         }
-                        ExecutionOutcome("YouTube: ${res.message}")
+                        ExecutionOutcome("YouTube: ${res.message}", "लो बॉस, यूट्यूब पर $q चला दिया है!")
                     } else {
                         ExecutionOutcome("YouTube search: $q")
                     }
                 } catch (_: Exception) {
-                    val webYt = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(q)}")
-                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    context.startActivity(webYt)
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(q)}")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                     ExecutionOutcome("YouTube web: $q")
-                }
-            }
-
-            "playstore_install" -> {
-                val appQuery = step.target.trim()
-                val marketIntent = Intent(
-                    Intent.ACTION_VIEW,
-                    Uri.parse("market://search?q=${Uri.encode(appQuery)}&c=apps")
-                ).apply {
-                    setPackage("com.android.vending")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                try {
-                    context.startActivity(marketIntent)
-                    if (acc != null) {
-                        delay(1700L)
-                        val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle("Open '$appQuery' app and tap Install button", brain, 8)
-                        }
-                        ExecutionOutcome("Play Store: ${res.message}")
-                    } else {
-                        ExecutionOutcome("Play Store search: $appQuery")
-                    }
-                } catch (_: Exception) {
-                    openInstalledApp("Play Store")
-                    ExecutionOutcome("Play Store khola")
                 }
             }
 
             "quick_setting" -> {
                 val settingName = step.target.trim()
                 val wantOn = step.extra.lowercase().trim() != "off"
-                if (acc == null) {
-                    return ExecutionOutcome("Accessibility band hai")
-                }
+                if (acc == null) return ExecutionOutcome("Accessibility band hai")
                 val lowerSet = settingName.lowercase()
                 when {
                     lowerSet.contains("bluetooth") -> {
-                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
+                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                         delay(900L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         delay(350L)
@@ -176,9 +213,7 @@ class MaxActionExecutor(private val context: Context) {
                         ExecutionOutcome("Bluetooth ${if (wantOn) "ON" else "OFF"}")
                     }
                     lowerSet.contains("wi-fi") || lowerSet.contains("wifi") -> {
-                        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
+                        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                         delay(900L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         delay(350L)
@@ -186,36 +221,24 @@ class MaxActionExecutor(private val context: Context) {
                         ExecutionOutcome("Wi-Fi ${if (wantOn) "ON" else "OFF"}")
                     }
                     lowerSet.contains("dark") -> {
-                        context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
+                        context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                         delay(950L)
                         val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle(
-                                "Turn Dark theme / Dark mode ${if (wantOn) "ON" else "OFF"}",
-                                brain,
-                                5
-                            )
+                            acc.executeSingle("Turn Dark theme / Dark mode ${if (wantOn) "ON" else "OFF"}", brain, 5)
                         }
                         delay(350L)
                         acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         ExecutionOutcome("Dark Mode -> ${res.message}")
                     }
                     lowerSet.contains("flight") || lowerSet.contains("airplane") || lowerSet.contains("aeroplane") -> {
-                        context.startActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
+                        context.startActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                         delay(1000L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         ExecutionOutcome("Flight Mode ${if (wantOn) "ON" else "OFF"}")
                     }
                     else -> {
                         val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle(
-                                "Open Quick Settings (or Settings) and turn '$settingName' ${if (wantOn) "ON" else "OFF"}",
-                                brain,
-                                8
-                            )
+                            acc.executeSingle("Open Quick Settings and turn '$settingName' ${if (wantOn) "ON" else "OFF"}", brain, 7)
                         }
                         ExecutionOutcome("$settingName -> ${res.message}")
                     }
@@ -226,20 +249,17 @@ class MaxActionExecutor(private val context: Context) {
                 val number = resolvePhoneNumberFuzzy(step.target) ?: step.target.filter { it.isDigit() || it == '+' }
                 if (number.isNotBlank()) {
                     try {
-                        val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(callIntent)
-                        ExecutionOutcome("Calling ${step.target} ($number)")
+                        context.startActivity(Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                     } catch (_: Exception) {
-                        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(dialIntent)
-                        ExecutionOutcome("Dialing ${step.target} ($number)")
+                        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                     }
+                    if (step.extra == "speaker") {
+                        delay(2000L)
+                        enableSpeakerphone(acc, brain)
+                    }
+                    ExecutionOutcome("Calling ${step.target}")
                 } else {
-                    ExecutionOutcome("Contact nahi mila: ${step.target}", "${step.target} का नंबर कॉन्टैक्ट्स में नहीं मिला बॉस।")
+                    ExecutionOutcome("Contact nahi mila", "${step.target} का नंबर कॉन्टैक्ट्स में नहीं मिला बॉस।")
                 }
             }
 
@@ -247,31 +267,19 @@ class MaxActionExecutor(private val context: Context) {
                 val number = resolvePhoneNumberFuzzy(step.target)?.replace("+", "")?.replace(" ", "")
                 val msg = step.extra
                 if (!number.isNullOrBlank()) {
-                    val waIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://api.whatsapp.com/send?phone=$number&text=${Uri.encode(msg)}")
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(waIntent)
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$number&text=${Uri.encode(msg)}")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                     if (acc != null && msg.isNotBlank()) {
                         delay(1500L)
-                        withContext(Dispatchers.IO) {
-                            acc.executeSingle("Tap Send button in WhatsApp", brain, 5)
-                        }
+                        withContext(Dispatchers.IO) { acc.executeSingle("Tap Send button in WhatsApp", brain, 5) }
                     }
-                    ExecutionOutcome("WhatsApp sent: ${step.target}")
+                    ExecutionOutcome("WhatsApp sent: ${step.target}", "लो बॉस, ${step.target} को व्हाट्सऐप पर मैसेज भेज दिया है!")
                 } else if (acc != null) {
                     openInstalledApp("WhatsApp")
                     delay(1600L)
                     val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle(
-                            "In WhatsApp, search '${step.target}', open chat, type '${step.extra}', and tap Send",
-                            brain,
-                            12
-                        )
+                        acc.executeSingle("In WhatsApp, search '${step.target}', open chat, type '${step.extra}', and tap Send", brain, 12)
                     }
-                    ExecutionOutcome("whatsapp_agent: ${res.message}")
+                    ExecutionOutcome("whatsapp_agent: ${res.message}", "लो बॉस, ${step.target} को व्हाट्सऐप मैसेज भेज दिया है!")
                 } else {
                     ExecutionOutcome("WhatsApp contact nahi mila")
                 }
@@ -280,27 +288,19 @@ class MaxActionExecutor(private val context: Context) {
             "whatsapp_location" -> {
                 val number = resolvePhoneNumberFuzzy(step.target)?.replace("+", "")?.replace(" ", "")
                 if (!number.isNullOrBlank()) {
-                    val waIntent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse("https://api.whatsapp.com/send?phone=$number")
-                    ).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(waIntent)
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$number")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                 } else {
                     openInstalledApp("WhatsApp")
                 }
                 if (acc != null) {
                     delay(1600L)
                     val goal = if (!number.isNullOrBlank()) {
-                        "In this WhatsApp chat, tap the Attach/Paperclip icon, tap Location, and tap 'Send your current location'"
+                        "In this WhatsApp chat, tap Attach icon, tap Location, and tap 'Send your current location'"
                     } else {
-                        "In WhatsApp, search '${step.target}', open chat, tap Attach/Paperclip icon, tap Location, and tap 'Send your current location'"
+                        "In WhatsApp, search '${step.target}', open chat, tap Attach icon, tap Location, and tap 'Send your current location'"
                     }
-                    val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle(goal, brain, 12)
-                    }
-                    ExecutionOutcome("WhatsApp Location: ${res.message}")
+                    val res = withContext(Dispatchers.IO) { acc.executeSingle(goal, brain, 12) }
+                    ExecutionOutcome("WhatsApp Location: ${res.message}", "लो बॉस, ${step.target} को लाइव लोकेशन भेज दी है!")
                 } else {
                     ExecutionOutcome("Accessibility band hai")
                 }
@@ -314,9 +314,7 @@ class MaxActionExecutor(private val context: Context) {
                     if (rawText.isBlank()) {
                         ExecutionOutcome("screen_empty", "अभी स्क्रीन पर कोई टेक्स्ट नहीं दिख रहा है बॉस।")
                     } else {
-                        val summary = withContext(Dispatchers.IO) {
-                            brain.summarizeScreenTextInHindi(rawText)
-                        }
+                        val summary = withContext(Dispatchers.IO) { brain.summarizeScreenTextInHindi(rawText) }
                         ExecutionOutcome("screen_read", summary)
                     }
                 }
@@ -326,9 +324,7 @@ class MaxActionExecutor(private val context: Context) {
                 if (acc != null) {
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                     delay(850L)
-                    withContext(Dispatchers.Main) {
-                        acc.adjustBrightnessBySwipe(step.target)
-                    }
+                    withContext(Dispatchers.Main) { acc.adjustBrightnessBySwipe(step.target) }
                     delay(450L)
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 }
@@ -338,26 +334,27 @@ class MaxActionExecutor(private val context: Context) {
             "torch" -> {
                 try {
                     val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                    val camId = cm.cameraIdList.firstOrNull()
-                    if (camId != null) {
-                        cm.setTorchMode(camId, step.target == "on")
-                    }
-                } catch (_: Exception) {
-                }
+                    cm.cameraIdList.firstOrNull()?.let { cm.setTorchMode(it, step.target == "on") }
+                } catch (_: Exception) {}
                 ExecutionOutcome("torch_${step.target}")
             }
 
-            "volume" -> {
-                try {
-                    val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    val dir = if (step.target == "down") AudioManager.ADJUST_LOWER else AudioManager.ADJUST_RAISE
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
-                } catch (_: Exception) {
-                }
-                ExecutionOutcome("volume_${step.target}")
-            }
-
             else -> ExecutionOutcome("unknown: ${step.action}")
+        }
+    }
+
+    private suspend fun enableSpeakerphone(acc: MaxAccessibilityService?, brain: MaxBrain) {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_IN_CALL
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = true
+        } catch (_: Exception) {}
+
+        if (acc != null) {
+            withContext(Dispatchers.IO) {
+                acc.executeSingle("Tap Speaker button on the call screen if it is not already highlighted", brain, 3)
+            }
         }
     }
 
@@ -366,12 +363,10 @@ class MaxActionExecutor(private val context: Context) {
         if (query.isEmpty()) return false
 
         val pm = context.packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(mainIntent, 0)
+        val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
 
         var bestPkg: String? = null
         var bestScore = 0
-
         for (ri in apps) {
             val label = ri.loadLabel(pm).toString().lowercase().replace("google ", "").replace(" ", "").trim()
             val pkg = ri.activityInfo.packageName
@@ -385,7 +380,6 @@ class MaxActionExecutor(private val context: Context) {
                 bestPkg = pkg
             }
         }
-
         if (bestPkg != null) {
             val launch = pm.getLaunchIntentForPackage(bestPkg)
             if (launch != null) {
@@ -412,7 +406,7 @@ class MaxActionExecutor(private val context: Context) {
         return if (matches * 100 / maxOf(a.length, b.length) >= 65) matches else 0
     }
 
-    private fun resolvePhoneNumberFuzzy(contactName: String): String? {
+    fun resolvePhoneNumberFuzzy(contactName: String): String? {
         if (contactName.isBlank()) return null
 
         val aliases = mutableListOf(contactName.trim())
@@ -426,33 +420,18 @@ class MaxActionExecutor(private val context: Context) {
 
         for (name in aliases) {
             try {
-                val uri = Uri.withAppendedPath(
-                    ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                    Uri.encode(name)
-                )
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(ContactsContract.PhoneLookup.NUMBER),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) return cursor.getString(0)
+                val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(name))
+                context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.NUMBER), null, null, null)?.use { cursor ->
+    if (cursor.moveToFirst()) return cursor.getString(0)
                 }
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
 
         try {
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-                arrayOf(
-                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                    ContactsContract.CommonDataKinds.Phone.NUMBER
-                ),
-                null,
-                null,
-                null
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null
             )?.use { cursor ->
                 val targetClean = lower.replace(" ji", "").replace(" ", "")
                 while (cursor.moveToNext()) {
@@ -463,9 +442,19 @@ class MaxActionExecutor(private val context: Context) {
                     }
                 }
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
+        return null
+    }
 
+    fun resolveContactNameByNumber(incomingNumber: String): String? {
+        val cleanNum = incomingNumber.filter { it.isDigit() || it == '+' }
+        if (cleanNum.isBlank()) return null
+        try {
+            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(cleanNum))
+            context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) return cursor.getString(0)
+            }
+        } catch (_: Exception) {}
         return null
     }
 }
