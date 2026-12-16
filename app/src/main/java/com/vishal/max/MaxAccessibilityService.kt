@@ -300,3 +300,5 @@ Rules:
         dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 }
+
+val activeAgent = MaxAccessibilityService.activeAgent
