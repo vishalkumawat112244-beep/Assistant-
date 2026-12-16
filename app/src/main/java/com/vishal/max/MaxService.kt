@@ -55,17 +55,14 @@ class MaxService : Service() {
 
         var instance: MaxService? = null
 
-        private val OFFLINE_COMMAND_GRAMMAR = JSONArray(
+        // Strictly ONLY clean English quick-launch phrases so Hindi sentences never get misheard by Vosk!
+        private val OFFLINE_QUICK_GRAMMAR = JSONArray(
             listOf(
-                "youtube", "open", "kholo", "khol", "do", "karo", "chalu", "band",
-                "whatsapp", "play", "store", "instagram", "chatgpt", "meesho", "amazon",
-                "pinterest", "camera", "settings", "chrome", "maps", "gmail", "calculator",
-                "call", "phone", "lagao", "laga", "uthao", "utha", "speaker", "par", "on", "off",
-                "mummy", "papa", "pitaji", "vishal", "kumawat",
-                "good", "night", "morning", "torch", "flashlight", "wifi", "bluetooth",
-                "flight", "airplane", "aeroplane", "mode", "dark", "battery", "saver", "vibrate",
-                "notification", "message", "padho", "batao", "reply", "bhejo", "send", "location",
-                "meri", "ko", "se", "wallpaper", "download", "time", "kya", "hai", "storage",
+                "open youtube", "open whatsapp", "open instagram", "open play store",
+                "open pinterest", "open camera", "open settings", "open chrome",
+                "open maps", "open chatgpt", "open meesho", "open amazon",
+                "good night", "good morning", "torch on", "torch off",
+                "wifi on", "wifi off", "bluetooth on", "bluetooth off",
                 "[unk]"
             )
         ).toString()
@@ -217,14 +214,15 @@ class MaxService : Service() {
             }
             isListeningNow.value = false
 
-            if (wavBytes != null && wavBytes.size > 2400) {
-                // 1. ZERO-DELAY OFFLINE GRAMMAR MATCH (0ms cloud wait!)
+            if (wavBytes != null && wavBytes.size > 2000) {
+                // 1. 0.3s OFFLINE LAUNCH (only if exact clean phrase matched without [unk])
                 val instantDecision = if (offlineHeard.isNotBlank()) {
                     brain.tryInstantOfflineMatch(offlineHeard)
                 } else {
                     null
                 }
 
+                // 2. Otherwise single fast Gemini Audio-to-Action call (~1.5s)
                 val decision = if (instantDecision != null) {
                     instantDecision
                 } else {
@@ -316,22 +314,17 @@ class MaxService : Service() {
             return Pair(null, "")
         }
 
-        // Constrained grammar recognizer makes offline app/command recognition nearly 100% accurate & instant!
         val offlineRecognizer: Recognizer? = try {
-            wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat(), OFFLINE_COMMAND_GRAMMAR) }
+            wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat(), OFFLINE_QUICK_GRAMMAR) }
         } catch (_: Exception) {
-            try {
-                wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat()) }
-            } catch (_: Exception) {
-                null
-            }
+            null
         }
 
         val pcmOut = ByteArrayOutputStream()
         val buf = ShortArray(minBuf / 2)
         var heardSpeech = false
         var silenceMs = 0L
-        var offlineTranscript = ""
+        var rawOfflineText = ""
         val startTime = System.currentTimeMillis()
 
         try {
@@ -354,11 +347,8 @@ class MaxService : Service() {
                             val isFinal = offlineRecognizer.acceptWaveForm(buf, read)
                             val jsonStr = if (isFinal) offlineRecognizer.result else offlineRecognizer.partialResult
                             val obj = JSONObject(jsonStr)
-                            val txt = (obj.optString("text", "").ifEmpty { obj.optString("partial", "") })
-                                .replace("[unk]", "")
-                                .replace(Regex("\\s+"), " ")
-                                .trim()
-                            if (txt.isNotBlank()) offlineTranscript = txt
+                            val txt = (obj.optString("text", "").ifEmpty { obj.optString("partial", "") }).trim()
+                            if (txt.isNotBlank()) rawOfflineText = txt
                         } catch (_: Exception) {
                         }
                     }
@@ -376,8 +366,9 @@ class MaxService : Service() {
                         silenceMs = 0L
                     } else if (heardSpeech) {
                         silenceMs += chunkMs
-                        if (silenceMs >= 420L) break
-                    } else if (System.currentTimeMillis() - startTime > 3000L) {
+                        // Ultra-snappy 340ms end-of-speech cutoff!
+                        if (silenceMs >= 340L) break
+                    } else if (System.currentTimeMillis() - startTime > 2800L) {
                         break
                     }
                 }
@@ -396,7 +387,10 @@ class MaxService : Service() {
         }
 
         if (!heardSpeech) return Pair(null, "")
-        return Pair(pcmToWav(pcmOut.toByteArray(), sampleRate), offlineTranscript)
+
+        // If Vosk heard ANY unknown Hindi word ("[unk]"), discard offline match and send full sentence to Gemini!
+        val cleanOffline = if (rawOfflineText.contains("[unk]")) "" else rawOfflineText
+        return Pair(pcmToWav(pcmOut.toByteArray(), sampleRate), cleanOffline)
     }
 
     private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
