@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Recognizer
 import java.io.ByteArrayOutputStream
@@ -53,6 +54,21 @@ class MaxService : Service() {
         val lastAssistantReply = MutableStateFlow("")
 
         var instance: MaxService? = null
+
+        private val OFFLINE_COMMAND_GRAMMAR = JSONArray(
+            listOf(
+                "youtube", "open", "kholo", "khol", "do", "karo", "chalu", "band",
+                "whatsapp", "play", "store", "instagram", "chatgpt", "meesho", "amazon",
+                "pinterest", "camera", "settings", "chrome", "maps", "gmail", "calculator",
+                "call", "phone", "lagao", "laga", "uthao", "utha", "speaker", "par", "on", "off",
+                "mummy", "papa", "pitaji", "vishal", "kumawat",
+                "good", "night", "morning", "torch", "flashlight", "wifi", "bluetooth",
+                "flight", "airplane", "aeroplane", "mode", "dark", "battery", "saver", "vibrate",
+                "notification", "message", "padho", "batao", "reply", "bhejo", "send", "location",
+                "meri", "ko", "se", "wallpaper", "download", "time", "kya", "hai", "storage",
+                "[unk]"
+            )
+        ).toString()
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -143,7 +159,7 @@ class MaxService : Service() {
             null
         }
         val announcement = when {
-            !callerName.isNullOrBlank() -> "बॉस, $callerName का कॉल आ रहा है!"
+            !callerName.isNullOrBlank() -> "अरे सुनो ना बॉस, $callerName का कॉल आ रहा है!"
             incomingNumber.isNotBlank() -> "बॉस, किसी अनजान नंबर से कॉल आ रहा है!"
             else -> "बॉस, इनकमिंग कॉल आ रहा है!"
         }
@@ -202,7 +218,7 @@ class MaxService : Service() {
             isListeningNow.value = false
 
             if (wavBytes != null && wavBytes.size > 2400) {
-                // 1. ULTRA-FAST PATH: Check if offline Vosk already caught an instant local command (0ms network wait!)
+                // 1. ZERO-DELAY OFFLINE GRAMMAR MATCH (0ms cloud wait!)
                 val instantDecision = if (offlineHeard.isNotBlank()) {
                     brain.tryInstantOfflineMatch(offlineHeard)
                 } else {
@@ -221,7 +237,6 @@ class MaxService : Service() {
                     lastUserTranscript.value = decision.userSaid
                     overlayController?.updateState(RobotMood.THINKING, decision.userSaid, 0.25f)
 
-                    // Run action immediately & speak in parallel for zero perceived delay!
                     overlayController?.setPassThrough(true)
                     val speakJob = serviceScope.launch {
                         startSpeakingLipSync(decision.reply)
@@ -239,7 +254,6 @@ class MaxService : Service() {
                     val finalReply = outcome.spokenOverride ?: decision.reply
                     lastAssistantReply.value = finalReply
 
-                    // If action produced a new completion message (e.g. screen agent done or notification read), speak it now
                     if (outcome.spokenOverride != null && outcome.spokenOverride != decision.reply) {
                         speakJob.cancel()
                         brain.stopSpeaking()
@@ -302,10 +316,15 @@ class MaxService : Service() {
             return Pair(null, "")
         }
 
+        // Constrained grammar recognizer makes offline app/command recognition nearly 100% accurate & instant!
         val offlineRecognizer: Recognizer? = try {
-            wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat()) }
+            wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat(), OFFLINE_COMMAND_GRAMMAR) }
         } catch (_: Exception) {
-            null
+            try {
+                wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat()) }
+            } catch (_: Exception) {
+                null
+            }
         }
 
         val pcmOut = ByteArrayOutputStream()
@@ -335,7 +354,10 @@ class MaxService : Service() {
                             val isFinal = offlineRecognizer.acceptWaveForm(buf, read)
                             val jsonStr = if (isFinal) offlineRecognizer.result else offlineRecognizer.partialResult
                             val obj = JSONObject(jsonStr)
-                            val txt = (obj.optString("text", "").ifEmpty { obj.optString("partial", "") }).trim()
+                            val txt = (obj.optString("text", "").ifEmpty { obj.optString("partial", "") })
+                                .replace("[unk]", "")
+                                .replace(Regex("\\s+"), " ")
+                                .trim()
                             if (txt.isNotBlank()) offlineTranscript = txt
                         } catch (_: Exception) {
                         }
@@ -354,8 +376,7 @@ class MaxService : Service() {
                         silenceMs = 0L
                     } else if (heardSpeech) {
                         silenceMs += chunkMs
-                        // Trigger action just 450ms after user stops speaking!
-                        if (silenceMs >= 450L) break
+                        if (silenceMs >= 420L) break
                     } else if (System.currentTimeMillis() - startTime > 3000L) {
                         break
                     }
