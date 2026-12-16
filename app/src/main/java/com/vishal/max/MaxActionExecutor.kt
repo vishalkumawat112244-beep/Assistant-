@@ -42,7 +42,7 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < baseSteps.size - 1) {
-                val waitMs = if (step.action == "open_app") 1550L else 650L
+                val waitMs = if (step.action == "open_app") 1650L else 650L
                 delay(waitMs)
             }
         }
@@ -72,7 +72,7 @@ class MaxActionExecutor(private val context: Context) {
                     acc.executeSingle(step.target, brain, 14)
                 }
                 val doneReply = if (res.success) {
-                    "लो बॉस, मैंने आपका काम पूरा कर दिया है!"
+                    "लीजिए बॉस, मैंने आपका काम पूरा कर दिया है!"
                 } else {
                     res.message
                 }
@@ -89,7 +89,8 @@ class MaxActionExecutor(private val context: Context) {
                         @Suppress("DEPRECATION")
                         tm.acceptRingingCall()
                         answered = true
-                    } catch (_: Exception) {}
+                    } catch (_: Exception) {
+                    }
                 }
                 if (!answered && acc != null) {
                     val res = withContext(Dispatchers.IO) {
@@ -131,10 +132,9 @@ class MaxActionExecutor(private val context: Context) {
                     if (sentDirect) {
                         ExecutionOutcome(
                             "Replied to ${notif.sender}",
-                            "लो बॉस, मैंने ${notif.sender} को रिप्लाई भेज दिया है!"
+                            "लीजिए बॉस, मैंने ${notif.sender} को रिप्लाई भेज दिया है!"
                         )
                     } else if (notif.packageName.contains("whatsapp")) {
-                        // Fallback to WhatsApp direct send
                         return executeSingleStep(BrainStep("whatsapp", notif.sender, step.target), brain)
                     } else {
                         ExecutionOutcome("Reply unsupported", "बॉस, इस ऐप पर डायरेक्ट रिप्लाई का बटन नहीं है।")
@@ -188,7 +188,7 @@ class MaxActionExecutor(private val context: Context) {
                         val res = withContext(Dispatchers.IO) {
                             acc.executeSingle("Tap on the first video result to play '$q'", brain, 6)
                         }
-                        ExecutionOutcome("YouTube: ${res.message}", "लो बॉस, यूट्यूब पर $q चला दिया है!")
+                        ExecutionOutcome("YouTube: ${res.message}", "लीजिए बॉस, यूट्यूब पर $q चला दिया है!")
                     } else {
                         ExecutionOutcome("YouTube search: $q")
                     }
@@ -272,14 +272,14 @@ class MaxActionExecutor(private val context: Context) {
                         delay(1500L)
                         withContext(Dispatchers.IO) { acc.executeSingle("Tap Send button in WhatsApp", brain, 5) }
                     }
-                    ExecutionOutcome("WhatsApp sent: ${step.target}", "लो बॉस, ${step.target} को व्हाट्सऐप पर मैसेज भेज दिया है!")
+                    ExecutionOutcome("WhatsApp sent: ${step.target}", "लीजिए बॉस, ${step.target} को व्हाट्सऐप पर मैसेज भेज दिया है!")
                 } else if (acc != null) {
                     openInstalledApp("WhatsApp")
                     delay(1600L)
                     val res = withContext(Dispatchers.IO) {
                         acc.executeSingle("In WhatsApp, search '${step.target}', open chat, type '${step.extra}', and tap Send", brain, 12)
                     }
-                    ExecutionOutcome("whatsapp_agent: ${res.message}", "लो बॉस, ${step.target} को व्हाट्सऐप मैसेज भेज दिया है!")
+                    ExecutionOutcome("whatsapp_agent: ${res.message}", "लीजिए बॉस, ${step.target} को व्हाट्सऐप मैसेज भेज दिया है!")
                 } else {
                     ExecutionOutcome("WhatsApp contact nahi mila")
                 }
@@ -295,12 +295,12 @@ class MaxActionExecutor(private val context: Context) {
                 if (acc != null) {
                     delay(1600L)
                     val goal = if (!number.isNullOrBlank()) {
-                        "In this WhatsApp chat, tap Attach icon, tap Location, and tap 'Send your current location'"
+                        "In this WhatsApp chat, tap Attach icon, tap Location, tap 'Send your current location' (or if you tap 'Share live location', you MUST also tap the green Send arrow button at the bottom right to actually send it)"
                     } else {
-                        "In WhatsApp, search '${step.target}', open chat, tap Attach icon, tap Location, and tap 'Send your current location'"
+                        "In WhatsApp, search '${step.target}', open chat, tap Attach icon, tap Location, tap 'Send your current location' (or if 'Share live location' opens, MUST tap the green Send button at bottom right)"
                     }
                     val res = withContext(Dispatchers.IO) { acc.executeSingle(goal, brain, 12) }
-                    ExecutionOutcome("WhatsApp Location: ${res.message}", "लो बॉस, ${step.target} को लाइव लोकेशन भेज दी है!")
+                    ExecutionOutcome("WhatsApp Location: ${res.message}", "लीजिए बॉस, ${step.target} को लाइव लोकेशन भेज दी है!")
                 } else {
                     ExecutionOutcome("Accessibility band hai")
                 }
@@ -335,7 +335,8 @@ class MaxActionExecutor(private val context: Context) {
                 try {
                     val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
                     cm.cameraIdList.firstOrNull()?.let { cm.setTorchMode(it, step.target == "on") }
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                }
                 ExecutionOutcome("torch_${step.target}")
             }
 
@@ -349,7 +350,8 @@ class MaxActionExecutor(private val context: Context) {
             am.mode = AudioManager.MODE_IN_CALL
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = true
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
 
         if (acc != null) {
             withContext(Dispatchers.IO) {
@@ -383,7 +385,7 @@ class MaxActionExecutor(private val context: Context) {
         if (bestPkg != null) {
             val launch = pm.getLaunchIntentForPackage(bestPkg)
             if (launch != null) {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 context.startActivity(launch)
                 return true
             }
@@ -411,27 +413,30 @@ class MaxActionExecutor(private val context: Context) {
 
         val aliases = mutableListOf(contactName.trim())
         val lower = contactName.lowercase().trim()
-        if (lower.contains("mummy") || lower.contains("mammi") || lower.contains("mom") || lower.contains("maa")) {
+        if (lower.contains("mummy") || lower.contains("mammi") || lower.contains("mom") || lower.contains("maa") || lower.contains("मम्मी")) {
             aliases.addAll(listOf("Mummy", "Mom", "Maa", "Mammi", "मम्मी"))
         }
-        if (lower.contains("papa") || lower.contains("dad") || lower.contains("pitaji")) {
-            aliases.addAll(listOf("Papa", "Papa ji", "Dad", "पापा"))
+         if (lower.contains("papa") || lower.contains("dad") || lower.contains("pitaji") || lower.contains("पिताजी") || lower.contains("पापा")) {
+            aliases.addAll(listOf("Papa", "Papa ji", "Pitaji", "Dad", "पापा", "पिताजी"))
         }
 
         for (name in aliases) {
             try {
                 val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(name))
                 context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.NUMBER), null, null, null)?.use { cursor ->
-    if (cursor.moveToFirst()) return cursor.getString(0)
+                    if (cursor.moveToFirst()) return cursor.getString(0)
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
 
         try {
             context.contentResolver.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
-                null, null, null
+                null,
+                null,
+                null
             )?.use { cursor ->
                 val targetClean = lower.replace(" ji", "").replace(" ", "")
                 while (cursor.moveToNext()) {
@@ -442,7 +447,8 @@ class MaxActionExecutor(private val context: Context) {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
         return null
     }
 
@@ -454,7 +460,8 @@ class MaxActionExecutor(private val context: Context) {
             context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) return cursor.getString(0)
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
         return null
     }
 }
