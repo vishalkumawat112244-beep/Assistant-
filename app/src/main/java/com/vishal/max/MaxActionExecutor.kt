@@ -320,7 +320,7 @@ class MaxActionExecutor(private val context: Context) {
                 }
             }
 
-                        "brightness" -> {
+            "brightness" -> {
                 var setViaSystem = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.System.canWrite(context)) {
                     try {
@@ -353,7 +353,20 @@ class MaxActionExecutor(private val context: Context) {
                     else -> "अच्छा बाबा, ब्राइटनेस कम कर दी है!"
                 }
                 ExecutionOutcome("brightness_${step.target}", replyMsg)
-                        }
+            }
+
+            "torch" -> {
+                try {
+                    val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                    cm.cameraIdList.firstOrNull()?.let { cm.setTorchMode(it, step.target == "on") }
+                } catch (_: Exception) {
+                }
+                ExecutionOutcome("torch_${step.target}")
+            }
+
+            else -> ExecutionOutcome("unknown: ${step.action}")
+        }
+    }
 
     private suspend fun enableSpeakerphone(acc: MaxAccessibilityService?, brain: MaxBrain) {
         try {
@@ -427,7 +440,7 @@ class MaxActionExecutor(private val context: Context) {
         if (lower.contains("mummy") || lower.contains("mammi") || lower.contains("mom") || lower.contains("maa") || lower.contains("मम्मी")) {
             aliases.addAll(listOf("Mummy", "Mom", "Maa", "Mammi", "मम्मी"))
         }
-         if (lower.contains("papa") || lower.contains("dad") || lower.contains("pitaji") || lower.contains("पिताजी") || lower.contains("पापा")) {
+        if (lower.contains("papa") || lower.contains("dad") || lower.contains("pitaji") || lower.contains("पिताजी") || lower.contains("पापा")) {
             aliases.addAll(listOf("Papa", "Papa ji", "Pitaji", "Dad", "पापा", "पिताजी"))
         }
 
