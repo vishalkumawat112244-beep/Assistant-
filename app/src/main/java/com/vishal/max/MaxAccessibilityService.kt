@@ -109,16 +109,21 @@ class MaxAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun adjustBrightnessBySwipe(mode: String) {
+        fun adjustBrightnessBySwipe(mode: String) {
         val dm = resources.displayMetrics
         val y = dm.heightPixels * 0.16f
-        val startX = dm.widthPixels * 0.5f
-        val endX = when (mode) {
-            "max", "up" -> dm.widthPixels * 0.90f
-            else -> dm.widthPixels * 0.12f
+        val startX = when (mode) {
+            "max", "up" -> dm.widthPixels * 0.08f
+            else -> dm.widthPixels * 0.92f
         }
-        performSwipe(startX, y, endX, y, 320L)
-    }
+        val endX = when (mode) {
+            "max" -> dm.widthPixels * 0.96f
+            "up" -> dm.widthPixels * 0.78f
+            else -> dm.widthPixels * 0.05f
+        }
+        performSwipe(startX, y, endX, y, 420L)
+        }
+        
 
     suspend fun executeSingle(goal: String, brain: MaxBrain, maxSteps: Int = 14): AgentStepResult {
         val completedHistory = mutableListOf<String>()
