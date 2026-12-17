@@ -320,29 +320,40 @@ class MaxActionExecutor(private val context: Context) {
                 }
             }
 
-            "brightness" -> {
-                if (acc != null) {
+                        "brightness" -> {
+                var setViaSystem = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Settings.System.canWrite(context)) {
+                    try {
+                        val cr = context.contentResolver
+                        Settings.System.putInt(
+                            cr,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                        )
+                        val targetVal = when (step.target.lowercase()) {
+                            "max", "full" -> 255
+                            "up" -> 200
+                            else -> 25
+                        }
+                        Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, targetVal)
+                        setViaSystem = true
+                    } catch (_: Exception) {
+                    }
+                }
+                if (!setViaSystem && acc != null) {
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                     delay(850L)
                     withContext(Dispatchers.Main) { acc.adjustBrightnessBySwipe(step.target) }
                     delay(450L)
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 }
-                ExecutionOutcome("brightness_${step.target}")
-            }
-
-            "torch" -> {
-                try {
-                    val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-                    cm.cameraIdList.firstOrNull()?.let { cm.setTorchMode(it, step.target == "on") }
-                } catch (_: Exception) {
+                val replyMsg = when (step.target.lowercase()) {
+                    "max", "full" -> "अरे सुनो ना बॉस, ब्राइटनेस पूरी फुल कर दी है!"
+                    "up" -> "लीजिए बॉस, ब्राइटनेस बढ़ा दी है!"
+                    else -> "अच्छा बाबा, ब्राइटनेस कम कर दी है!"
                 }
-                ExecutionOutcome("torch_${step.target}")
-            }
-
-            else -> ExecutionOutcome("unknown: ${step.action}")
-        }
-    }
+                ExecutionOutcome("brightness_${step.target}", replyMsg)
+                        }
 
     private suspend fun enableSpeakerphone(acc: MaxAccessibilityService?, brain: MaxBrain) {
         try {
