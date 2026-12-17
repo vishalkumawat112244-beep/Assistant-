@@ -3,11 +3,12 @@ package com.vishal.max
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.media.AudioManager
-import android.net.Uri
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
 import android.os.BatteryManager
 import android.os.Build
-import android.widget.VideoView
+import android.widget.ImageView
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -309,8 +310,8 @@ fun HeyShriHomeScreen(
                     )
                 }
 
-                // Idle / Talk video avatar
-                ShriVideoAvatar(isSpeaking, Modifier.size(300.dp))
+                // Neon GIF avatar
+                ShriNeonGifAvatar(isSpeaking, Modifier.size(300.dp))
             }
 
             // 4. THREE SMART CARDS (Mausam, Aaj, Mood)
@@ -472,32 +473,59 @@ fun HeyShriHomeScreen(
 }
 
 @Composable
-private fun ShriVideoAvatar(isSpeaking: Boolean, modifier: Modifier) {
-    val videoRes = if (isSpeaking) R.raw.shri_talk else R.raw.shri_idle
+private fun ShriNeonGifAvatar(isSpeaking: Boolean, modifier: Modifier) {
+    val transition = rememberInfiniteTransition("shri_pulse")
+    val pulseTime = if (isSpeaking) 450 else 1800
 
-    AndroidView(
-        { context ->
-            VideoView(context).apply {
-                // Muted video must not steal audio focus from the app's voice
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
-                }
-                setOnPreparedListener { player ->
-                    player.isLooping = true
-                    player.setVolume(0f, 0f)
-                    start()
-                }
-            }
-        },
-        modifier,
-        { videoView ->
-            if (videoView.tag != videoRes) {
-                videoView.tag = videoRes
-                videoView.setVideoURI(Uri.parse("android.resource://${videoView.context.packageName}/$videoRes"))
-                videoView.start()
-            }
-        }
+    val pulseScale by transition.animateFloat(
+        1f,
+        if (isSpeaking) 1.07f else 1.03f,
+        infiniteRepeatable(tween(pulseTime, 0, FastOutSlowInEasing), RepeatMode.Reverse),
+        "avatar_scale"
     )
+    val glowAlpha by transition.animateFloat(
+        if (isSpeaking) 0.45f else 0.22f,
+        if (isSpeaking) 0.90f else 0.42f,
+        infiniteRepeatable(tween(pulseTime, 0, FastOutSlowInEasing), RepeatMode.Reverse),
+        "glow_alpha"
+    )
+
+    Box(modifier, Alignment.Center) {
+        // Purple/Blue neon glow aura
+        Box(
+            Modifier
+                .size(290.dp)
+                .scale(pulseScale * 1.12f)
+                .alpha(glowAlpha)
+                .background(
+                    Brush.radialGradient(listOf(Color(0xFF9C4DFF), Color(0xFF3A7BFF), Color.Transparent)),
+                    CircleShape
+                )
+        )
+
+        AndroidView(
+            { context ->
+                ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val source = ImageDecoder.createSource(context.resources, R.raw.shri_neon)
+                        val drawable = ImageDecoder.decodeDrawable(source)
+                        setImageDrawable(drawable)
+                        if (drawable is AnimatedImageDrawable) {
+                            drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                            drawable.start()
+                        }
+                    } else {
+                        // Older Android: first frame only
+                        setImageBitmap(BitmapFactory.decodeResource(context.resources, R.raw.shri_neon))
+                    }
+                }
+            },
+            Modifier
+                .size(270.dp)
+                .scale(pulseScale)
+        )
+    }
 }
 
 @Composable
