@@ -33,17 +33,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -376,7 +376,7 @@ fun HeyShriHomeScreen(
             ) {
                 SmartGlassCard(
                     modifier = Modifier.weight(1f),
-                    icon = Icons.Default.WbSunny,
+                    icon = Icons.Default.Star,
                     label = "Mausam",
                     bigText = "23°",
                     subText = "Clear"
@@ -411,7 +411,7 @@ fun HeyShriHomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
-                    imageVector = Icons.Default.Mic,
+                    imageVector = Icons.Default.Phone,
                     contentDescription = "Voice",
                     tint = Color.White.copy(alpha = 0.75f),
                     modifier = Modifier
@@ -486,10 +486,10 @@ fun HeyShriHomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BottomNavItem(Icons.Default.Home, "Home", true) {}
-                    BottomNavItem(Icons.Default.QrCodeScanner, "Scan", false) { onSendText("screen padho") }
+                    BottomNavItem(Icons.Default.Search, "Scan", false) { onSendText("screen padho") }
                     Spacer(modifier = Modifier.width(64.dp))
-                    BottomNavItem(Icons.Default.Psychology, "Yaadein", false) { onOpenChatHistory() }
-                    BottomNavItem(Icons.Default.ChatBubbleOutline, "Chat", false) { onOpenChatHistory() }
+                    BottomNavItem(Icons.Default.Face, "Yaadein", false) { onOpenChatHistory() }
+                    BottomNavItem(Icons.Default.Email, "Chat", false) { onOpenChatHistory() }
                 }
 
                 // Glowing Center Voice Orb
@@ -514,7 +514,7 @@ fun HeyShriHomeScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Mic,
+                        imageVector = Icons.Default.Phone,
                         contentDescription = "Speak",
                         tint = Color.White,
                         modifier = Modifier.size(28.dp)
