@@ -10,13 +10,11 @@ import android.os.BatteryManager
 import android.os.Build
 import android.widget.ImageView
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,16 +54,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -113,15 +106,6 @@ fun HeyShriHomeScreen(
 
     // Smooth Breathing / Floating & Neon Ring Animations
     val infinite = rememberInfiniteTransition(label = "shri_anim")
-    val ringRotation by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isSpeaking || isListening) 3200 else 9000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "ring_rot"
-    )
     val orbPulse by infinite.animateFloat(
         initialValue = 0.94f,
         targetValue = if (isListening || isSpeaking) 1.14f else 1.04f,
@@ -132,23 +116,25 @@ fun HeyShriHomeScreen(
         label = "orb_pulse"
     )
 
-    val bgBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color(0xFF0A0D1C),
-            Color(0xFF101630),
-            Color(0xFF0B0E1D)
-        )
-    )
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgBrush)
-            .statusBarsPadding()
+            .background(Color(0xFF0A0D1C))
     ) {
+        // Full-screen GIF background
+        ShriGifBackground(Modifier.fillMaxSize())
+
+        // Halka dark tint taaki text saaf dikhe
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0x440A0D1C))
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(horizontal = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -219,7 +205,7 @@ fun HeyShriHomeScreen(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(18.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
+                        .background(Color(0xFF1A1D2E).copy(alpha = 0.55f))
                         .border(
                             1.dp,
                             Brush.linearGradient(
@@ -248,71 +234,8 @@ fun HeyShriHomeScreen(
                 }
             }
 
-            // 3. CENTER ANIMATED CHARACTER + GLOW RINGS (No Gaane/Padhai/Journal chips!)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                // Soft background glow
-                Box(
-                    modifier = Modifier
-                        .size(260.dp)
-                        .scale(orbPulse)
-                        .blur(55.dp)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(
-                                    Color(0xFF7B2FFF).copy(alpha = 0.45f),
-                                    Color(0xFF00D4FF).copy(alpha = 0.25f),
-                                    Color.Transparent
-                                )
-                            ),
-                            CircleShape
-                        )
-                )
-
-                // Rotating Neon Purple/Blue Orbit Rings
-                Canvas(
-                    modifier = Modifier
-                        .size(290.dp)
-                        .rotate(ringRotation)
-                        .alpha(if (isListening || isSpeaking) 0.95f else 0.65f)
-                ) {
-                    drawCircle(
-                        brush = Brush.sweepGradient(
-                            listOf(
-                                Color(0xFF00E5FF),
-                                Color.Transparent,
-                                Color(0xFFB44CFF),
-                                Color.Transparent,
-                                Color(0xFF00E5FF)
-                            )
-                        ),
-                        radius = size.minDimension * 0.46f,
-                        style = Stroke(width = 4.dp.toPx())
-                    )
-                    drawCircle(
-                        color = Color(0xFF8C52FF).copy(alpha = 0.35f),
-                        radius = size.minDimension * 0.38f,
-                        style = Stroke(width = 2.dp.toPx())
-                    )
-                    drawCircle(
-                        color = Color(0xFFFFD166),
-                        radius = 4.dp.toPx(),
-                        center = Offset(size.width * 0.85f, size.height * 0.22f)
-                    )
-                    drawCircle(
-                        color = Color(0xFF42E8FF),
-                        radius = 3.dp.toPx(),
-                        center = Offset(size.width * 0.14f, size.height * 0.75f)
-                    )
-                }
-
-                // Neon GIF avatar
-                ShriNeonGifAvatar(isSpeaking, Modifier.size(300.dp))
-            }
+            // 3. Beech ki jagah khali, taaki background dikhe
+            Spacer(Modifier.weight(1f))
 
             // 4. THREE SMART CARDS (Mausam, Aaj, Mood)
             Row(
@@ -350,7 +273,7 @@ fun HeyShriHomeScreen(
                     .fillMaxWidth()
                     .height(52.dp)
                     .clip(RoundedCornerShape(26.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
+                    .background(Color(0xFF1A1D2E).copy(alpha = 0.55f))
                     .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(26.dp))
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -473,59 +396,27 @@ fun HeyShriHomeScreen(
 }
 
 @Composable
-private fun ShriNeonGifAvatar(isSpeaking: Boolean, modifier: Modifier) {
-    val transition = rememberInfiniteTransition("shri_pulse")
-    val pulseTime = if (isSpeaking) 450 else 1800
-
-    val pulseScale by transition.animateFloat(
-        1f,
-        if (isSpeaking) 1.07f else 1.03f,
-        infiniteRepeatable(tween(pulseTime, 0, FastOutSlowInEasing), RepeatMode.Reverse),
-        "avatar_scale"
-    )
-    val glowAlpha by transition.animateFloat(
-        if (isSpeaking) 0.45f else 0.22f,
-        if (isSpeaking) 0.90f else 0.42f,
-        infiniteRepeatable(tween(pulseTime, 0, FastOutSlowInEasing), RepeatMode.Reverse),
-        "glow_alpha"
-    )
-
-    Box(modifier, Alignment.Center) {
-        // Purple/Blue neon glow aura
-        Box(
-            Modifier
-                .size(290.dp)
-                .scale(pulseScale * 1.12f)
-                .alpha(glowAlpha)
-                .background(
-                    Brush.radialGradient(listOf(Color(0xFF9C4DFF), Color(0xFF3A7BFF), Color.Transparent)),
-                    CircleShape
-                )
-        )
-
-        AndroidView(
-            { context ->
-                ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        val source = ImageDecoder.createSource(context.resources, R.raw.shri_neon)
-                        val drawable = ImageDecoder.decodeDrawable(source)
-                        setImageDrawable(drawable)
-                        if (drawable is AnimatedImageDrawable) {
-                            drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                            drawable.start()
-                        }
-                    } else {
-                        // Older Android: first frame only
-                        setImageBitmap(BitmapFactory.decodeResource(context.resources, R.raw.shri_neon))
+private fun ShriGifBackground(modifier: Modifier) {
+    AndroidView(
+        { context ->
+            ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val source = ImageDecoder.createSource(context.resources, R.raw.shri_neon)
+                    val drawable = ImageDecoder.decodeDrawable(source)
+                    setImageDrawable(drawable)
+                    if (drawable is AnimatedImageDrawable) {
+                        drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                        drawable.start()
                     }
+                } else {
+                    // Older Android: first frame only
+                    setImageBitmap(BitmapFactory.decodeResource(context.resources, R.raw.shri_neon))
                 }
-            },
-            Modifier
-                .size(270.dp)
-                .scale(pulseScale)
-        )
-    }
+            }
+        },
+        modifier
+    )
 }
 
 @Composable
@@ -534,7 +425,7 @@ private fun GlassCircleButton(icon: ImageVector, onClick: () -> Unit) {
         modifier = Modifier
             .size(42.dp)
             .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.08f))
+            .background(Color(0xFF1A1D2E).copy(alpha = 0.55f))
             .border(1.dp, Color.White.copy(alpha = 0.15f), CircleShape)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
@@ -554,7 +445,7 @@ private fun SmartGlassCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.07f))
+            .background(Color(0xFF1A1D2E).copy(alpha = 0.55f))
             .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
             .padding(12.dp)
     ) {
