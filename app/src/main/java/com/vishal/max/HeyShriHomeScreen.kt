@@ -3,7 +3,11 @@ package com.vishal.max
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
+import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
+import android.widget.VideoView
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -12,7 +16,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +27,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -47,7 +49,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,14 +66,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
+import androidx.compose.ui.viewinterop.AndroidView
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -91,19 +90,6 @@ fun HeyShriHomeScreen(
 ) {
     val context = LocalContext.current
     var inputText by remember { mutableStateOf("") }
-    var mouthOpenFrame by remember { mutableStateOf(false) }
-
-    // 2-Frame Lip-Sync toggle while speaking
-    LaunchedEffect(isSpeaking) {
-        if (isSpeaking) {
-            while (true) {
-                mouthOpenFrame = !mouthOpenFrame
-                delay(145L)
-            }
-        } else {
-            mouthOpenFrame = false
-        }
-    }
 
     val batteryPct = remember { getBatteryPercentage(context) }
     val greetingTitle = remember {
@@ -126,15 +112,6 @@ fun HeyShriHomeScreen(
 
     // Smooth Breathing / Floating & Neon Ring Animations
     val infinite = rememberInfiniteTransition(label = "shri_anim")
-    val floatOffsetY by infinite.animateFloat(
-        initialValue = -5f,
-        targetValue = 7f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isSpeaking || isListening) 1100 else 2600, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "float_y"
-    )
     val ringRotation by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -332,41 +309,8 @@ fun HeyShriHomeScreen(
                     )
                 }
 
-                // 2-Frame Lip-Sync + Floating Breathing Character Image
-                val idleRes = context.resources.getIdentifier("shri_idle", "drawable", context.packageName)
-                val talkRes = context.resources.getIdentifier("shri_talk", "drawable", context.packageName)
-                val activeRes = when {
-                    isSpeaking && mouthOpenFrame && talkRes != 0 -> talkRes
-                    idleRes != 0 -> idleRes
-                    else -> 0
-                }
-
-                if (activeRes != 0) {
-                    Image(
-                        painter = painterResource(id = activeRes),
-                        contentDescription = "Hey Shri Character",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxSize(0.96f)
-                            .offset(y = floatOffsetY.dp)
-                            .scale(if (isSpeaking && mouthOpenFrame) 1.02f else 1.0f)
-                    )
-                } else {
-                    // Fallback glowing orb if PNGs aren't uploaded yet
-                    Box(
-                        modifier = Modifier
-                            .size(190.dp)
-                            .offset(y = floatOffsetY.dp)
-                            .scale(orbPulse)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(Color(0xFFFFA3E0), Color(0xFF8C3DFF), Color(0xFF191038))
-                                )
-                            )
-                            .border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                    )
-                }
+                // Idle / Talk video avatar
+                ShriVideoAvatar(isSpeaking, Modifier.size(300.dp))
             }
 
             // 4. THREE SMART CARDS (Mausam, Aaj, Mood)
@@ -525,6 +469,35 @@ fun HeyShriHomeScreen(
             Spacer(modifier = Modifier.height(10.dp))
         }
     }
+}
+
+@Composable
+private fun ShriVideoAvatar(isSpeaking: Boolean, modifier: Modifier) {
+    val videoRes = if (isSpeaking) R.raw.shri_talk else R.raw.shri_idle
+
+    AndroidView(
+        { context ->
+            VideoView(context).apply {
+                // Muted video must not steal audio focus from the app's voice
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
+                }
+                setOnPreparedListener { player ->
+                    player.isLooping = true
+                    player.setVolume(0f, 0f)
+                    start()
+                }
+            }
+        },
+        modifier,
+        { videoView ->
+            if (videoView.tag != videoRes) {
+                videoView.tag = videoRes
+                videoView.setVideoURI(Uri.parse("android.resource://${videoView.context.packageName}/$videoRes"))
+                videoView.start()
+            }
+        }
+    )
 }
 
 @Composable
