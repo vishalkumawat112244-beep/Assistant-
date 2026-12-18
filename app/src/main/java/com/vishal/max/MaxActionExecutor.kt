@@ -42,7 +42,7 @@ class MaxActionExecutor(private val context: Context) {
                 spokenOverride = out.spokenOverride
             }
             if (idx < baseSteps.size - 1) {
-                val waitMs = if (step.action == "open_app") 1650L else 650L
+                val waitMs = if (step.action == "open_app") 650L else 350L
                 delay(waitMs)
             }
         }
@@ -66,13 +66,13 @@ class MaxActionExecutor(private val context: Context) {
 
             "screen_agent" -> {
                 if (acc == null) {
-                    return ExecutionOutcome("Accessibility band hai", "बॉस, पहले सेटिंग्स से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए ना।")
+                    return ExecutionOutcome("Accessibility band hai", "बॉस, पहले सेटिंग्स से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
                 }
                 val res = withContext(Dispatchers.IO) {
-                    acc.executeSingle(step.target, brain, 14)
+                    acc.executeSingle(step.target, brain, 10)
                 }
                 val doneReply = if (res.success) {
-                    "लीजिए बॉस, मैंने आपका काम पूरा कर दिया है!"
+                    "लो बॉस, काम हो गया।"
                 } else {
                     res.message
                 }
@@ -99,7 +99,7 @@ class MaxActionExecutor(private val context: Context) {
                     answered = res.success
                 }
                 if (step.target == "speaker") {
-                    delay(1200L)
+                    delay(700L)
                     enableSpeakerphone(acc, brain)
                 }
                 ExecutionOutcome("Call answered (speaker=${step.target})")
@@ -115,10 +115,10 @@ class MaxActionExecutor(private val context: Context) {
                 if (notif == null) {
                     ExecutionOutcome(
                         "No notification",
-                        "बॉस, अभी कोई नया नोटिफ़िकेशन नहीं आया है—और अगर परमिशन बंद है तो ऐप से नोटिफ़िकेशन एक्सेस ऑन कर दीजिए ना!"
+                        "बॉस, अभी कोई नया नोटिफ़िकेशन नहीं आया है।"
                     )
                 } else {
-                    val spoken = "बॉस, ${notif.appLabel} पर ${notif.sender} का मैसेज आया है — ${notif.message}"
+                    val spoken = "बॉस, ${notif.appLabel} पर ${notif.sender} का मैसेज है — ${notif.message}"
                     ExecutionOutcome("Read notif from ${notif.sender}", spoken)
                 }
             }
@@ -126,13 +126,13 @@ class MaxActionExecutor(private val context: Context) {
             "reply_notification" -> {
                 val notif = MaxNotificationListener.latestNotification
                 if (notif == null) {
-                    ExecutionOutcome("No notif to reply", "बॉस, अभी कोई पिछला मैसेज नहीं दिख रहा जिस पर रिप्लाई करूँ।")
+                    ExecutionOutcome("No notif to reply", "बॉस, अभी कोई पिछला मैसेज नहीं दिख रहा।")
                 } else {
                     val sentDirect = sendDirectNotificationReply(context, notif, step.target)
                     if (sentDirect) {
                         ExecutionOutcome(
                             "Replied to ${notif.sender}",
-                            "लीजिए बॉस, मैंने ${notif.sender} को रिप्लाई भेज दिया है!"
+                            "जी बॉस, ${notif.sender} को रिप्लाई भेज दिया।"
                         )
                     } else if (notif.packageName.contains("whatsapp")) {
                         return executeSingleStep(BrainStep("whatsapp", notif.sender, step.target), brain)
@@ -163,9 +163,9 @@ class MaxActionExecutor(private val context: Context) {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     })
                     if (acc != null) {
-                        delay(950L)
+                        delay(550L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
-                        delay(350L)
+                        delay(250L)
                         acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                     }
                     ExecutionOutcome("Battery Saver ${if (wantOn) "ON" else "OFF"}")
@@ -184,11 +184,11 @@ class MaxActionExecutor(private val context: Context) {
                 try {
                     context.startActivity(ytIntent)
                     if (acc != null) {
-                        delay(1800L)
+                        delay(900L)
                         val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle("Tap on the first video result to play '$q'", brain, 6)
+                            acc.executeSingle("Tap on the first video result to play '$q'", brain, 5)
                         }
-                        ExecutionOutcome("YouTube: ${res.message}", "लीजिए बॉस, यूट्यूब पर $q चला दिया है!")
+                        ExecutionOutcome("YouTube: ${res.message}", "लो बॉस, $q चला दिया।")
                     } else {
                         ExecutionOutcome("YouTube search: $q")
                     }
@@ -206,39 +206,39 @@ class MaxActionExecutor(private val context: Context) {
                 when {
                     lowerSet.contains("bluetooth") -> {
                         context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                        delay(900L)
+                        delay(550L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
-                        delay(350L)
+                        delay(250L)
                         acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         ExecutionOutcome("Bluetooth ${if (wantOn) "ON" else "OFF"}")
                     }
                     lowerSet.contains("wi-fi") || lowerSet.contains("wifi") -> {
                         context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                        delay(900L)
+                        delay(550L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
-                        delay(350L)
+                        delay(250L)
                         acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         ExecutionOutcome("Wi-Fi ${if (wantOn) "ON" else "OFF"}")
                     }
                     lowerSet.contains("dark") -> {
                         context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                        delay(950L)
+                        delay(600L)
                         val res = withContext(Dispatchers.IO) {
                             acc.executeSingle("Turn Dark theme / Dark mode ${if (wantOn) "ON" else "OFF"}", brain, 5)
                         }
-                        delay(350L)
+                        delay(250L)
                         acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                         ExecutionOutcome("Dark Mode -> ${res.message}")
                     }
                     lowerSet.contains("flight") || lowerSet.contains("airplane") || lowerSet.contains("aeroplane") -> {
                         context.startActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-                        delay(1000L)
+                        delay(600L)
                         withContext(Dispatchers.Main) { acc.toggleFirstSwitchOnScreen(wantOn) }
                         ExecutionOutcome("Flight Mode ${if (wantOn) "ON" else "OFF"}")
                     }
                     else -> {
                         val res = withContext(Dispatchers.IO) {
-                            acc.executeSingle("Open Quick Settings and turn '$settingName' ${if (wantOn) "ON" else "OFF"}", brain, 7)
+                            acc.executeSingle("Open Quick Settings and turn '$settingName' ${if (wantOn) "ON" else "OFF"}", brain, 6)
                         }
                         ExecutionOutcome("$settingName -> ${res.message}")
                     }
@@ -254,12 +254,12 @@ class MaxActionExecutor(private val context: Context) {
                         context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                     }
                     if (step.extra == "speaker") {
-                        delay(2000L)
+                        delay(1100L)
                         enableSpeakerphone(acc, brain)
                     }
                     ExecutionOutcome("Calling ${step.target}")
                 } else {
-                    ExecutionOutcome("Contact nahi mila", "${step.target} का नंबर कॉन्टैक्ट्स में नहीं मिला बॉस।")
+                    ExecutionOutcome("Contact nahi mila", "${step.target} का नंबर नहीं मिला बॉस।")
                 }
             }
 
@@ -269,17 +269,17 @@ class MaxActionExecutor(private val context: Context) {
                 if (!number.isNullOrBlank()) {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$number&text=${Uri.encode(msg)}")).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
                     if (acc != null && msg.isNotBlank()) {
-                        delay(1500L)
-                        withContext(Dispatchers.IO) { acc.executeSingle("Tap Send button in WhatsApp", brain, 5) }
+                        delay(600L)
+                        withContext(Dispatchers.IO) { acc.executeSingle("Tap Send button in WhatsApp", brain, 4) }
                     }
-                    ExecutionOutcome("WhatsApp sent: ${step.target}", "लीजिए बॉस, ${step.target} को व्हाट्सऐप पर मैसेज भेज दिया है!")
+                    ExecutionOutcome("WhatsApp sent: ${step.target}", "लो बॉस, ${step.target} को भेज दिया।")
                 } else if (acc != null) {
                     openInstalledApp("WhatsApp")
-                    delay(1600L)
+                    delay(750L)
                     val res = withContext(Dispatchers.IO) {
-                        acc.executeSingle("In WhatsApp, search '${step.target}', open chat, type '${step.extra}', and tap Send", brain, 12)
+                        acc.executeSingle("In WhatsApp, search '${step.target}', open chat, type '${step.extra}', and tap Send", brain, 10)
                     }
-                    ExecutionOutcome("whatsapp_agent: ${res.message}", "लीजिए बॉस, ${step.target} को व्हाट्सऐप मैसेज भेज दिया है!")
+                    ExecutionOutcome("whatsapp_agent: ${res.message}", "लो बॉस, ${step.target} को मैसेज भेज दिया।")
                 } else {
                     ExecutionOutcome("WhatsApp contact nahi mila")
                 }
@@ -293,14 +293,14 @@ class MaxActionExecutor(private val context: Context) {
                     openInstalledApp("WhatsApp")
                 }
                 if (acc != null) {
-                    delay(1600L)
+                    delay(750L)
                     val goal = if (!number.isNullOrBlank()) {
                         "In this WhatsApp chat, tap Attach icon, tap Location, tap 'Send your current location' (or if you tap 'Share live location', you MUST also tap the green Send arrow button at the bottom right to actually send it)"
                     } else {
                         "In WhatsApp, search '${step.target}', open chat, tap Attach icon, tap Location, tap 'Send your current location' (or if 'Share live location' opens, MUST tap the green Send button at bottom right)"
                     }
-                    val res = withContext(Dispatchers.IO) { acc.executeSingle(goal, brain, 12) }
-                    ExecutionOutcome("WhatsApp Location: ${res.message}", "लीजिए बॉस, ${step.target} को लाइव लोकेशन भेज दी है!")
+                    val res = withContext(Dispatchers.IO) { acc.executeSingle(goal, brain, 10) }
+                    ExecutionOutcome("WhatsApp Location: ${res.message}", "लो बॉस, लोकेशन भेज दी।")
                 } else {
                     ExecutionOutcome("Accessibility band hai")
                 }
@@ -308,11 +308,11 @@ class MaxActionExecutor(private val context: Context) {
 
             "read_screen" -> {
                 if (acc == null) {
-                    ExecutionOutcome("Accessibility band hai", "बॉस, पहले सेटिंग्स से एक्सेसिबिलिटी परमिशन ऑन कर दीजिए ना।")
+                    ExecutionOutcome("Accessibility band hai", "बॉस, पहले एक्सेसिबिलिटी परमिशन ऑन कर दीजिए।")
                 } else {
                     val rawText = acc.readVisibleScreenText()
                     if (rawText.isBlank()) {
-                        ExecutionOutcome("screen_empty", "अभी स्क्रीन पर कोई टेक्स्ट नहीं दिख रहा है बॉस।")
+                        ExecutionOutcome("screen_empty", "अभी स्क्रीन पर कुछ नहीं लिखा है बॉस।")
                     } else {
                         val summary = withContext(Dispatchers.IO) { brain.summarizeScreenTextInHindi(rawText) }
                         ExecutionOutcome("screen_read", summary)
@@ -342,15 +342,15 @@ class MaxActionExecutor(private val context: Context) {
                 }
                 if (!setViaSystem && acc != null) {
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
-                    delay(850L)
+                    delay(500L)
                     withContext(Dispatchers.Main) { acc.adjustBrightnessBySwipe(step.target) }
-                    delay(450L)
+                    delay(300L)
                     acc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
                 }
                 val replyMsg = when (step.target.lowercase()) {
-                    "max", "full" -> "अरे सुनो ना बॉस, ब्राइटनेस पूरी फुल कर दी है!"
-                    "up" -> "लीजिए बॉस, ब्राइटनेस बढ़ा दी है!"
-                    else -> "अच्छा बाबा, ब्राइटनेस कम कर दी है!"
+                    "max", "full" -> "जी बॉस, ब्राइटनेस फुल कर दी।"
+                    "up" -> "जी बॉस, ब्राइटनेस बढ़ा दी।"
+                    else -> "जी बॉस, ब्राइटनेस कम कर दी।"
                 }
                 ExecutionOutcome("brightness_${step.target}", replyMsg)
             }
