@@ -96,7 +96,7 @@ class MaxNotificationListener : NotificationListenerService() {
                     Location: $locationLink
                 """.trimIndent()
 
-                sendDirectNotificationReply(captured, replyMsg)
+                sendDirectNotificationReply(this, captured, replyMsg)
             }
         }
     }
@@ -150,7 +150,7 @@ class MaxNotificationListener : NotificationListenerService() {
     }
 }
 
-fun sendDirectNotificationReply(notif: CapturedNotification, replyText: String): Boolean {
+fun sendDirectNotificationReply(context: Context, notif: CapturedNotification, replyText: String): Boolean {
     val action = notif.replyAction ?: return false
     val remoteInputs = action.remoteInputs ?: return false
     return try {
@@ -160,7 +160,7 @@ fun sendDirectNotificationReply(notif: CapturedNotification, replyText: String):
             bundle.putCharSequence(ri.resultKey, replyText)
         }
         RemoteInput.addResultsToIntent(remoteInputs, intent, bundle)
-        action.actionIntent.send(null, 0, intent)
+        action.actionIntent.send(context, 0, intent)
         true
     } catch (_: Exception) {
         false
