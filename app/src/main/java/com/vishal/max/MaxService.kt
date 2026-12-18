@@ -18,6 +18,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -75,6 +76,7 @@ class MaxService : Service() {
     private var wakeEngine: WakeWordEngine? = null
     private var overlayController: MaxOverlayController? = null
     private var touchGuard: TouchGuardManager? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private var speakingAnimJob: Job? = null
     private var lastAnnouncedCallTime = 0L
 
@@ -107,6 +109,15 @@ class MaxService : Service() {
         createNotificationChannel()
         startForegroundSafe()
         isServiceRunning.value = true
+
+        // Lock screen par CPU ko jagaye rakhne ke liye WakeLock
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HeyMax::WakeLock").apply {
+                acquire()
+            }
+        } catch (_: Exception) {
+        }
 
         // Initialize TouchGuard (Intruder Motion Alert)
         touchGuard = TouchGuardManager(this) {
@@ -522,6 +533,10 @@ class MaxService : Service() {
     override fun onDestroy() {
         try {
             unregisterReceiver(callStateReceiver)
+        } catch (_: Exception) {
+        }
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
         }
         touchGuard?.stopGuard()
