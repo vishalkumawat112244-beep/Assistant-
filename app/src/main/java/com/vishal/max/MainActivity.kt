@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -64,6 +65,19 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Lock screen par screen ON karke app upar dikhane ke liye
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -106,6 +120,7 @@ private fun stopMaxBackgroundService(context: Context) {
     } catch (_: Exception) {
     }
 }
+
 @Composable
 fun HeyAiVoicelyApp() {
     val context = LocalContext.current
@@ -153,6 +168,21 @@ fun HeyAiVoicelyApp() {
         }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.READ_CONTACTS)
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.CAMERA)
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECEIVE_SMS)
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.SEND_SMS)
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -273,6 +303,7 @@ fun HeyAiVoicelyApp() {
         )
     }
 }
+
 @Composable
 private fun SettingsAndHistoryScreen(
     useCartesia: Boolean,
@@ -325,7 +356,7 @@ private fun SettingsAndHistoryScreen(
         Spacer(modifier = Modifier.height(18.dp))
 
         ToggleSettingCard(
-            title = "Background 'Hey Siri' Listener",
+            title = "Background 'Hey Max' Listener",
             subtitle = "Ise OFF karne par app background mein mic nahi sunega aur battery bachegi",
             checked = backgroundWakeEnabled,
             onCheckedChange = onToggleWake
@@ -398,7 +429,7 @@ private fun SettingsAndHistoryScreen(
             if (lastAssistantText.isNotBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Shri: $lastAssistantText",
+                    text = "Max: $lastAssistantText",
                     color = Color.White.copy(alpha = 0.85f),
                     fontSize = 13.sp
                 )
