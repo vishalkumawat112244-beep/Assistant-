@@ -51,7 +51,7 @@ class WakeWordEngine(
                     return@Thread
                 }
 
-                MaxService.lastDebugStatus.value = "Hey Siri model load ho raha hai..."
+                MaxService.lastDebugStatus.value = "Hey Max model load ho raha hai..."
                 val modelDir = ensureVoskModelReady()
                 if (modelDir == null || !isRunning) {
                     MaxService.lastDebugStatus.value = "Wake model download failed - Net check karein"
@@ -64,7 +64,8 @@ class WakeWordEngine(
                 }
 
                 val sampleRate = 16000
-                val grammar = "[\"hey siri\", \"hei siri\", \"hey sri\", \"siri\", \"[unk]\"]"
+                // Sirf "Hey Max" sunega — akela "Max" nahi
+                val grammar = "[\"hey max\", \"hei max\", \"hey macs\", \"[unk]\"]"
                 val recognizer = Recognizer(voskModel, sampleRate.toFloat(), grammar)
 
                 val minBuf = AudioRecord.getMinBufferSize(
@@ -77,7 +78,7 @@ class WakeWordEngine(
                 val buffer = ShortArray(minBuf / 2)
                 var lastTriggerTime = 0L
 
-                MaxService.lastDebugStatus.value = "Instant Active: 'Hey Siri' sun raha hai"
+                MaxService.lastDebugStatus.value = "Instant Active: 'Hey Max' sun raha hai"
 
                 while (isRunning) {
                     if (isPaused) {
@@ -177,7 +178,7 @@ class WakeWordEngine(
             start()
         } else {
             isPaused = false
-            MaxService.lastDebugStatus.value = "Instant Active: 'Hey Siri' sun raha hai"
+            MaxService.lastDebugStatus.value = "Instant Active: 'Hey Max' sun raha hai"
         }
     }
 
@@ -204,11 +205,9 @@ class WakeWordEngine(
 
     private fun isWakePhrase(text: String): Boolean {
         if (text.isBlank()) return false
-        return text.contains("hey siri") ||
-            text.contains("hei siri") ||
-            text.contains("hey sri") ||
-            text.contains("a siri") ||
-            text == "siri"
+        return text.contains("hey max") ||
+            text.contains("hei max") ||
+            text.contains("hey macs")
     }
 
     private fun ensureVoskModelReady(): File? {
@@ -230,7 +229,7 @@ class WakeWordEngine(
         val downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
 
         return try {
-            MaxService.lastDebugStatus.value = "Downloading 'Hey Siri' voice engine (1 baar)..."
+            MaxService.lastDebugStatus.value = "Downloading 'Hey Max' voice engine (1 baar)..."
             val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20000
                 readTimeout = 60000
@@ -250,7 +249,7 @@ class WakeWordEngine(
                 }
             }
 
-            MaxService.lastDebugStatus.value = "Extracting 'Hey Siri' voice engine..."
+            MaxService.lastDebugStatus.value = "Extracting 'Hey Max' voice engine..."
             ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
