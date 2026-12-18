@@ -1,11 +1,19 @@
 package com.vishal.max
 
+import android.Manifest
 import android.app.Notification
 import android.app.RemoteInput
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.os.BatteryManager
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.content.ContextCompat
 
 data class CapturedNotification(
     val packageName: String,
@@ -21,6 +29,7 @@ class MaxNotificationListener : NotificationListenerService() {
     companion object {
         @Volatile
         var latestNotification: CapturedNotification? = null
+        private var lastAutoReplyTime = 0L
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -59,7 +68,7 @@ class MaxNotificationListener : NotificationListenerService() {
             act.remoteInputs != null && act.remoteInputs.isNotEmpty()
         }
 
-        latestNotification = CapturedNotification(
+        val captured = CapturedNotification(
             packageName = pkg,
             appLabel = appLabel,
             sender = title.ifBlank { appLabel },
@@ -67,6 +76,77 @@ class MaxNotificationListener : NotificationListenerService() {
             timestamp = System.currentTimeMillis(),
             replyAction = replyAct
         )
+        latestNotification = captured
+
+        // Help Max Emergency Auto-Reply (Works for RCS, SMS, WhatsApp, Telegram)
+        val lowerText = text.lowercase()
+        val isEmergencyTrigger = lowerText.contains("help max") ||
+            lowerText.contains("help me hey max") ||
+            lowerText.contains("help me max")
+
+        if (isEmergencyTrigger && replyAct != null) {
+            val now = System.currentTimeMillis()
+            if (now - lastAutoReplyTime > 10000L) { // 10 sec cooldown
+                lastAutoReplyTime = now
+                val batteryPct = getBatteryPercentage(this)
+                val locationLink = getLastKnownLocationLink(this)
+                val replyMsg = """
+                    MAX EMERGENCY ALERT
+                    Battery: $batteryPct%
+                    Location: $locationLink
+                """.trimIndent()
+
+                sendDirectNotificationReply(captured, replyMsg)
+            }
+        }
+    }
+
+    private fun getBatteryPercentage(context: Context): Int {
+        return try {
+            val status = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = status?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = status?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            if (level >= 0 && scale > 0) (level * 100 / scale) else 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun getLastKnownLocationLink(context: Context): String {
+        val hasFine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasFine && !hasCoarse) {
+            return "Location permission nahi hai"
+        }
+
+        return try {
+            val locationManager =
+                context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val providers = locationManager.getProviders(true)
+            var bestLocation: Location? = null
+
+            for (provider in providers) {
+                val loc = locationManager.getLastKnownLocation(provider) ?: continue
+                if (bestLocation == null || loc.accuracy < bestLocation.accuracy) {
+                    bestLocation = loc
+                }
+            }
+
+            if (bestLocation != null) {
+                "https://maps.google.com/?q=${bestLocation.latitude},${bestLocation.longitude}"
+            } else {
+                "GPS location abhi available nahi hai"
+            }
+        } catch (_: Exception) {
+            "Location error"
+        }
     }
 }
 
