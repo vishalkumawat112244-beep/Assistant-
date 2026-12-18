@@ -110,7 +110,6 @@ class MaxService : Service() {
         startForegroundSafe()
         isServiceRunning.value = true
 
-        // Lock screen par CPU ko jagaye rakhne ke liye WakeLock
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HeyMax::WakeLock").apply {
@@ -119,7 +118,6 @@ class MaxService : Service() {
         } catch (_: Exception) {
         }
 
-        // Initialize TouchGuard (Intruder Selfie + Full Volume + Motion Alert)
         touchGuard = TouchGuardManager(this) {
             serviceScope.launch {
                 maximizeMediaVolume()
@@ -133,7 +131,7 @@ class MaxService : Service() {
                         lastAssistantReply.value = alertMsg
                         brain.stopSpeaking()
                         startSpeakingLipSync(alertMsg)
-                        brain.speakText(alertMsg)
+                        brain.speakText(alertMsg, "angry")
                         speakingAnimJob?.cancel()
                         overlayController?.updateState(RobotMood.IDLE, "", 0f)
                     }
@@ -191,12 +189,12 @@ class MaxService : Service() {
             null
         }
         val announcement = when {
-            !callerName.isNullOrBlank() -> "अरे सुनो ना बॉस, $callerName का कॉल आ रहा है!"
-            incomingNumber.isNotBlank() -> "बॉस, किसी अनजान नंबर से कॉल आ रहा है!"
-            else -> "बॉस, इनकमिंग कॉल आ रहा है!"
+            !callerName.isNullOrBlank() -> "बॉस, $callerName का कॉल आ रहा है।"
+            incomingNumber.isNotBlank() -> "बॉस, किसी अनजान नंबर से कॉल आ रहा है।"
+            else -> "बॉस, इनकमिंग कॉल आ रहा है।"
         }
         startSpeakingLipSync(announcement)
-        brain.speakText(announcement)
+        brain.speakText(announcement, "caring")
         speakingAnimJob?.cancel()
         overlayController?.updateState(RobotMood.IDLE, "", 0f)
     }
@@ -246,9 +244,15 @@ class MaxService : Service() {
         try {
             isListeningNow.value = true
             overlayController?.show()
-            overlayController?.updateState(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
-            updateNotification("Hey Max • Sun rahi hoon...")
+            overlayController?.updateState(RobotMood.SPEAKING, "Ji boss, boliye...", 0.6f)
+            updateNotification("Hey Max • Ji boss, boliye...")
 
+            // Instant wake greeting
+            if (playBeep) {
+                brain.speakText("जी बॉस, बोलिए।", "caring")
+            }
+
+            overlayController?.updateState(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
             val (wavBytes, offlineHeard) = withContext(Dispatchers.IO) {
                 if (playBeep) brain.playInstantWakeBeep()
                 recordCommandFast()
@@ -256,49 +260,44 @@ class MaxService : Service() {
             isListeningNow.value = false
 
             if (wavBytes != null && wavBytes.size > 2000) {
-                // 0. Check direct offline custom features first
                 val lowerOffline = offlineHeard.lowercase()
                 if (lowerOffline == "touch guard on") {
                     touchGuard?.startGuard()
-                    speakAndFinish("TouchGuard on kar diya hai boss. Koi phone chhuega toh bata dungi!")
+                    speakAndFinish("TouchGuard on kar diya boss.", "caring")
                     return
                 } else if (lowerOffline == "touch guard off") {
                     touchGuard?.stopGuard()
-                    speakAndFinish("TouchGuard band kar diya hai boss.")
+                    speakAndFinish("TouchGuard band kar diya boss.", "caring")
                     return
                 } else if (lowerOffline == "where are you") {
                     maximizeMediaVolume()
-                    speakAndFinish("Boss, main yahan hoon! Mujhe yahan se utha lijiye!")
+                    speakAndFinish("Boss, main yahan hoon!", "happy")
                     return
                 }
 
-                // 1. 0.3s OFFLINE LAUNCH (only if exact clean phrase matched without [unk])
                 val instantDecision = if (offlineHeard.isNotBlank()) {
                     brain.tryInstantOfflineMatch(offlineHeard)
                 } else {
                     null
                 }
 
-                // 2. Otherwise single fast Gemini Audio-to-Action call (~1.5s)
                 val decision = if (instantDecision != null) {
                     instantDecision
                 } else {
                     overlayController?.updateState(RobotMood.THINKING, "Samajh rahi hoon...", 0.25f)
-                    val historySnippet = "${lastUserTranscript.value} -> ${lastAssistantReply.value}"
-                    brain.thinkWithGroqAudio(wavBytes, historySnippet)
+                    brain.thinkWithGroqAudio(wavBytes, brain.getMemorySummary())
                 }
 
                 if (decision.action != "silent" && decision.userSaid.isNotBlank()) {
                     lastUserTranscript.value = decision.userSaid
                     val lowerSaid = decision.userSaid.lowercase()
 
-                    // Handle Hindi/English custom voice features directly
                     when {
                         lowerSaid.contains("touch guard off") ||
                             lowerSaid.contains("guard band") ||
                             lowerSaid.contains("touchguard band") -> {
                             touchGuard?.stopGuard()
-                            speakAndFinish("TouchGuard band kar diya hai boss.")
+                            speakAndFinish("TouchGuard band kar diya boss.", "caring")
                             return
                         }
                         lowerSaid.contains("touch guard") ||
@@ -306,14 +305,14 @@ class MaxService : Service() {
                             lowerSaid.contains("koi touch kare") ||
                             lowerSaid.contains("chhue to") -> {
                             touchGuard?.startGuard()
-                            speakAndFinish("Theek hai boss, TouchGuard on kar diya hai. Koi phone chhuega toh turant bata dungi!")
+                            speakAndFinish("Theek hai boss, TouchGuard on kar diya.", "caring")
                             return
                         }
                         lowerSaid.contains("kahan ho tum") ||
                             lowerSaid.contains("where are you") ||
                             lowerSaid.contains("kaha ho tum") -> {
                             maximizeMediaVolume()
-                            speakAndFinish("Boss, main yahan hoon!")
+                            speakAndFinish("Boss, main yahan hoon!", "happy")
                             return
                         }
                     }
@@ -323,7 +322,7 @@ class MaxService : Service() {
                     overlayController?.setPassThrough(true)
                     val speakJob = serviceScope.launch {
                         startSpeakingLipSync(decision.reply)
-                        brain.speakText(decision.reply)
+                        brain.speakText(decision.reply, decision.mood)
                         speakingAnimJob?.cancel()
                         overlayController?.updateState(RobotMood.IDLE, "", 0f)
                     }
@@ -336,13 +335,14 @@ class MaxService : Service() {
 
                     val finalReply = outcome.spokenOverride ?: decision.reply
                     lastAssistantReply.value = finalReply
+                    brain.recordMemory(decision.userSaid, finalReply)
 
                     if (outcome.spokenOverride != null && outcome.spokenOverride != decision.reply) {
                         speakJob.cancel()
                         brain.stopSpeaking()
                         speakingAnimJob?.cancel()
                         startSpeakingLipSync(finalReply)
-                        brain.speakText(finalReply)
+                        brain.speakText(finalReply, decision.mood)
                         speakingAnimJob?.cancel()
                         overlayController?.updateState(RobotMood.IDLE, "", 0f)
                     } else {
@@ -361,10 +361,10 @@ class MaxService : Service() {
         }
     }
 
-    private suspend fun speakAndFinish(message: String) {
+    private suspend fun speakAndFinish(message: String, mood: String = "caring") {
         lastAssistantReply.value = message
         startSpeakingLipSync(message)
-        brain.speakText(message)
+        brain.speakText(message, mood)
         speakingAnimJob?.cancel()
         overlayController?.updateState(RobotMood.IDLE, "", 0f)
     }
@@ -431,7 +431,7 @@ class MaxService : Service() {
 
         try {
             recorder.startRecording()
-            while (System.currentTimeMillis() - startTime < 5500L) {
+            while (System.currentTimeMillis() - startTime < 5000L) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read > 0) {
                     var maxAmp = 0
@@ -468,8 +468,8 @@ class MaxService : Service() {
                         silenceMs = 0L
                     } else if (heardSpeech) {
                         silenceMs += chunkMs
-                        if (silenceMs >= 340L) break
-                    } else if (System.currentTimeMillis() - startTime > 2800L) {
+                        if (silenceMs >= 260L) break
+                    } else if (System.currentTimeMillis() - startTime > 2600L) {
                         break
                     }
                 }
