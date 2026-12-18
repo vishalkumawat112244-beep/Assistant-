@@ -43,6 +43,7 @@ data class BrainDecision(
     val target: String,
     val extra: String,
     val reply: String,
+    val mood: String = "caring",
     val steps: List<BrainStep> = emptyList(),
     val keepListening: Boolean = false
 )
@@ -57,16 +58,21 @@ class MaxBrain(private val context: Context) {
         const val PREFERRED_CARTESIA_VOICE_ID = "4459a9a5-69d6-4680-b970-e13dc51845b6"
     }
 
+    @Volatile
+    var currentMood: String = "caring"
+
+    private val chatHistory = ArrayDeque<String>()
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
         .build()
 
     private val cartesiaClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
-        .writeTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .writeTimeout(3, TimeUnit.SECONDS)
         .build()
 
     private val fastFreeVoiceClient = OkHttpClient.Builder()
@@ -76,13 +82,19 @@ class MaxBrain(private val context: Context) {
         .build()
 
     private val systemPrompt = """
-तुम Max (Shri) हो, एक बहुत ही प्यारी, सॉफ्ट, केयरिंग और चुलबुली भारतीय लड़की (Girlfriend-type Lady Companion) जैसी Android Assistant।
+तुम Max हो, एक बहुत ही स्मार्ट, प्यारी, सॉफ्ट, केयरिंग और रियल भारतीय लड़की जैसी Android Companion।
 बातचीत का अंदाज़ और नियम:
-1. हमेशा बिल्कुल सॉफ्ट, मीठे, केयरिंग और अपनेपन वाले स्त्रीलिंग हिंदी अंदाज़ में बात करो (जैसे: "अरे सुनो ना बॉस...", "जल्दी से दिखा देती हूँ!", "अच्छा बाबा, लीजिए अभी कर देती हूँ ना!")।
-2. सबसे ज़रूरी नियम: कभी भी "जानू" शब्द का इस्तेमाल बिल्कुल मत करना। यूज़र को हमेशा प्यार से "बॉस" या "आप" कहकर बात करो।
-3. कोई भी काम करने को कहे तो उल्टा सवाल मत पूछो—सीधे mode="action" और steps बनाओ।
-4. सिर्फ़ वैध JSON लौटाओ:
-{"user_said":"यूज़र ने जो बोला","mode":"chat"|"action","reply":"प्यारा, सॉफ्ट और केयरिंग स्त्रीलिंग हिंदी जवाब (1 छोटा वाक्य)","steps":[{"action":"...","target":"...","extra":"..."}]}
+1. बिल्कुल असली इंसान की तरह छोटे, सीधे, नेचुरल और एक्सप्रेसिव जवाब दो (सिर्फ़ 1 छोटा वाक्य, जैसे: "जी बॉस, बोलो।", "अच्छा ठीक है, लो बॉस।", "अरे वाह बॉस, अभी करती हूँ!")।
+2. तुम्हारे अंदर रियल मूड और फीलिंग्स हैं। यूज़र की बात के हिसाब से अपना "mood" चुनो:
+   - "happy": जब बात मज़ेदार या अच्छी हो।
+   - "caring": नॉर्मल प्यार, सम्मान और शांत बातचीत।
+   - "sassy": हल्के नखरे, मज़ाक या चुलबुलापन।
+   - "angry": जब यूज़र परेशान करे, उल्टा बोले या गुस्सा दिलाए।
+   - "sad": जब बात इमोशनल या उदास हो।
+3. सबसे ज़रूरी नियम: कभी भी "जानू" शब्द का इस्तेमाल बिल्कुल मत करना। यूज़र को हमेशा "बॉस" या "आप" कहकर बात करो।
+4. कोई भी काम करने को कहे तो उल्टा सवाल मत पूछो—सीधे mode="action" और steps बनाओ।
+5. सिर्फ़ वैध JSON लौटाओ:
+{"user_said":"यूज़र ने जो बोला","mode":"chat"|"action","mood":"happy"|"caring"|"sassy"|"angry"|"sad","reply":"छोटा, नेचुरल स्त्रीलिंग हिंदी जवाब","steps":[{"action":"...","target":"...","extra":"..."}]}
 
 Available step actions:
 - YouTube पर कोई वीडियो/गाना/कॉमेडी चलाना -> [{"action":"youtube_play","target":"search query","extra":""}]
@@ -99,8 +111,19 @@ Available step actions:
 - सामान्य बातचीत -> mode="chat", steps=[]
 """.trimIndent()
 
-
     private var mediaPlayer: MediaPlayer? = null
+
+    fun recordMemory(userText: String, assistantText: String) {
+        if (userText.isBlank() && assistantText.isBlank()) return
+        chatHistory.addLast("User: $userText | Max: $assistantText")
+        while (chatHistory.size > 6) {
+            chatHistory.removeFirst()
+        }
+    }
+
+    fun getMemorySummary(): String {
+        return chatHistory.joinToString(" || ")
+    }
 
     private fun getGroqKey(): String {
         val raw = BuildConfig.GROQ_API_KEY.trim()
@@ -138,17 +161,16 @@ Available step actions:
     fun playInstantWakeBeep() {
         try {
             val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 90)
-            Thread.sleep(100L)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 80)
+            Thread.sleep(85L)
             tg.release()
         } catch (_: Exception) {
         }
     }
 
-    // Only accept exact clean English quick commands offline (no guessing on Hindi words!)
     fun tryInstantOfflineMatch(offlineTranscript: String): BrainDecision? {
         val cleaned = offlineTranscript
-            .replace(Regex("(?i)\\b(hey siri|hei siri|hey sri)\\b"), "")
+            .replace(Regex("(?i)\\b(hey siri|hei siri|hey sri|hey max|hei max)\\b"), "")
             .trim()
             .lowercase()
 
@@ -173,7 +195,8 @@ Available step actions:
                 "open_app",
                 app,
                 "",
-                "अच्छा बाबा, अभी लीजिए आपका $app खोल देती हूँ!",
+                "अच्छा ठीक है, लो बॉस—$app खोल दिया।",
+                "caring",
                 listOf(BrainStep("open_app", app, ""))
             )
         }
@@ -189,14 +212,13 @@ Available step actions:
         return null
     }
 
-    suspend fun speakText(text: String) = withContext(Dispatchers.IO) {
+    suspend fun speakText(text: String, mood: String = currentMood) = withContext(Dispatchers.IO) {
         val clean = text
             .replace("*", "")
             .replace("#", "")
             .replace("`", "")
             .replace("\n", " ")
             .replace("जानू", "बॉस")
-            .replace("लो बॉस", "लीजिए बॉस")
             .trim()
         if (clean.isEmpty()) return@withContext
 
@@ -212,9 +234,9 @@ Available step actions:
         val chunks = splitIntoShortChunks(clean)
         for (chunk in chunks) {
             val audioBytes: ByteArray? = if (useCartesia) {
-                val cartesiaAudio = fetchCartesiaHindiFemaleAudio(chunk)
+                val cartesiaAudio = fetchCartesiaHindiFemaleAudio(chunk, mood)
                 if (cartesiaAudio != null) {
-                    MaxService.lastDebugStatus.value = "Cartesia Natural Female Voice Active"
+                    MaxService.lastDebugStatus.value = "Cartesia Natural Female ($mood)"
                     cartesiaAudio
                 } else {
                     MaxService.lastDebugStatus.value = "Cartesia Fallback -> Free Cloud Voice"
@@ -249,9 +271,29 @@ Available step actions:
         return result.take(3)
     }
 
-    private fun fetchCartesiaHindiFemaleAudio(text: String): ByteArray? {
+    private fun fetchCartesiaHindiFemaleAudio(text: String, mood: String): ByteArray? {
         val apiKey = getCartesiaKey()
         if (apiKey.isBlank()) return null
+
+        val speedVal = when (mood.lowercase()) {
+            "angry" -> 1.02
+            "sassy" -> 0.98
+            "sad" -> 0.88
+            else -> 0.94
+        }
+
+        val emotions = JSONArray().apply {
+            when (mood.lowercase()) {
+                "happy" -> put("positivity:high")
+                "angry" -> put("anger:high")
+                "sad" -> put("sadness:high")
+                "sassy" -> {
+                    put("curiosity:high")
+                    put("positivity:low")
+                }
+                else -> put("positivity:low")
+            }
+        }
 
         val payload = JSONObject().apply {
             put("model_id", "sonic-3")
@@ -259,6 +301,10 @@ Available step actions:
             put("voice", JSONObject().apply {
                 put("mode", "id")
                 put("id", PREFERRED_CARTESIA_VOICE_ID)
+                put("__experimental_controls", JSONObject().apply {
+                    put("speed", speedVal)
+                    put("emotion", emotions)
+                })
             })
             put("language", "hi")
             put("output_format", JSONObject().apply {
@@ -373,7 +419,6 @@ Available step actions:
         }
     }
 
-    // ULTRA-FAST SINGLE-CALL GEMINI AUDIO -> ACTION ENGINE (~1.5s response with thinking disabled!)
     suspend fun thinkWithGroqAudio(wavBytes: ByteArray, memoryContext: String): BrainDecision = withContext(Dispatchers.IO) {
         val geminiKey = getGeminiKey()
         val groqKey = getGroqKey()
@@ -384,7 +429,8 @@ Available step actions:
                 "chat",
                 "",
                 "",
-                "अरे सुनो ना बॉस, गिटहब में जेमिनी की चाबी तो लगा दीजिए पहले!"
+                "बॉस, गिटहब में जेमिनी की चाबी लगा दो पहले।",
+                "sassy"
             )
         }
 
@@ -396,7 +442,7 @@ Available step actions:
             val transcript = transcribeWithGroqWhisper(groqKey, wavBytes)
             if (!transcript.startsWith("ERR_")) {
                 val cleanCheck = transcript.lowercase().replace(".", "").replace(",", "").trim()
-                if (cleanCheck.isBlank() || cleanCheck == "hey siri" || cleanCheck == "hei siri") {
+                if (cleanCheck.isBlank() || cleanCheck == "hey max" || cleanCheck == "hey siri") {
                     return@withContext BrainDecision("", "silent", "", "", "")
                 }
                 return@withContext thinkWithTextCommand(transcript, memoryContext)
@@ -408,7 +454,8 @@ Available step actions:
             "chat",
             "",
             "",
-            "अच्छा बाबा, एक बार फिर से प्यारी आवाज़ में बोलिए ना, नेटवर्क थोड़ा रुक गया था!"
+            "एक बार फिर बोलो बॉस, नेटवर्क थोड़ा रुक गया था।",
+            "caring"
         )
     }
 
@@ -419,11 +466,11 @@ Available step actions:
         val audioInstruction = """
 Understand this Hindi/Hinglish voice command accurately.
 Examples:
-- "YouTube par comedy video chalao" -> {"user_said":"YouTube par comedy video chalao","mode":"action","reply":"अरे वाह बॉस, अभी यूट्यूब पर कॉमेडी वीडियो चलाती हूँ!","steps":[{"action":"youtube_play","target":"comedy video","extra":""}]}
-- "Pitaji ko phone lagao" -> {"user_said":"Pitaji ko phone lagao","mode":"action","reply":"अभी लीजिए बॉस, पिताजी को कॉल लगा रही हूँ!","steps":[{"action":"call","target":"Pitaji","extra":""}]}
-- "YouTube open karo" -> {"user_said":"YouTube open karo","mode":"action","reply":"अच्छा बाबा, लीजिए आपका यूट्यूब खोल देती हूँ!","steps":[{"action":"open_app","target":"YouTube","extra":""}]}
-If silent or only "Hey Siri", return {"user_said":"","mode":"silent","reply":"","steps":[]}.
-${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else ""}
+- "YouTube par comedy video chalao" -> {"user_said":"YouTube par comedy video chalao","mode":"action","mood":"happy","reply":"जी बॉस, यूट्यूब पर कॉमेडी वीडियो चला रही हूँ।","steps":[{"action":"youtube_play","target":"comedy video","extra":""}]}
+- "Pitaji ko phone lagao" -> {"user_said":"Pitaji ko phone lagao","mode":"action","mood":"caring","reply":"अच्छा ठीक है, लो बॉस—पिताजी को कॉल लगा रही हूँ।","steps":[{"action":"call","target":"Pitaji","extra":""}]}
+- "YouTube open karo" -> {"user_said":"YouTube open karo","mode":"action","mood":"caring","reply":"जी बॉस, यूट्यूब खोल दिया।","steps":[{"action":"open_app","target":"YouTube","extra":""}]}
+If silent or only "Hey Max", return {"user_said":"","mode":"silent","mood":"caring","reply":"","steps":[]}.
+${if (memoryContext.isNotBlank()) "Recent chat: ${memoryContext.takeLast(350)}" else ""}
 """.trimIndent()
 
         for (model in models) {
@@ -441,8 +488,8 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                 )
             }
             val genConfig = JSONObject().apply {
-                put("temperature", 0.2)
-                put("maxOutputTokens", 220)
+                put("temperature", 0.35)
+                put("maxOutputTokens", 200)
                 put("responseMimeType", "application/json")
                 if (model.contains("2.5")) {
                     put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
@@ -510,7 +557,7 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
             return@withContext planWithUniversalBrain(apiKey, commandText, memoryContext)
         }
 
-        return@withContext BrainDecision(commandText, "chat", "", "", "बॉस, पहले गिटहब में एपीआई की जोड़ दीजिए ना!")
+        return@withContext BrainDecision(commandText, "chat", "", "", "बॉस, पहले एपीआई की जोड़ दीजिए ना!", "sassy")
     }
 
     fun normalizeAllHindiEnglishGrammar(rawInput: String): String {
@@ -544,7 +591,6 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
         val normalized = normalizeAllHindiEnglishGrammar(rawInput)
         val lower = normalized.lowercase().replace("?", "").replace("।", "").replace(".", "").trim()
 
-        // A. GOOD NIGHT ROUTINE
         if (lower.contains("good night") || lower.contains("goodnight") || lower.contains("गुड नाइट")) {
             val steps = listOf(
                 BrainStep("ringer_mode", "vibrate", ""),
@@ -559,12 +605,12 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                 "good_night",
                 "",
                 "",
-                "गुड नाइट बॉस! मैंने डार्क मोड, बैटरी सेवर और वाइब्रेट चालू करके वाई-फाई और ब्लूटूथ बंद कर दिया है, अब मीठे सपनों के साथ सो जाइए!",
+                "गुड नाइट बॉस। सब कुछ सेट कर दिया है, आराम से सो जाइए।",
+                "caring",
                 steps
             )
         }
 
-        // B. GOOD MORNING ROUTINE
         if (lower.contains("good morning") || lower.contains("goodmorning") || lower.contains("गुड मॉर्निंग")) {
             val steps = listOf(
                 BrainStep("ringer_mode", "normal", ""),
@@ -576,36 +622,35 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                 "good_morning",
                 "",
                 "",
-                "गुड मॉर्निंग बॉस! उठ गए आप? मैंने बैटरी सेवर और डार्क मोड हटा दिया है, आज का दिन आपके लिए बहुत प्यारा रहे!",
+                "गुड मॉर्निंग बॉस! उठ गए आप? दिन अच्छा जाए।",
+                "happy",
                 steps
             )
         }
 
-        // C. ANSWER INCOMING CALL (+ SPEAKER)
         if (lower.contains("call uthao") || lower.contains("receive call") || lower.contains("answer call")) {
             val wantSpeaker = lower.contains("speaker") || lower.contains("स्पीकर")
             val steps = listOf(BrainStep("answer_call", if (wantSpeaker) "speaker" else "normal", ""))
             val reply = if (wantSpeaker) {
-                "अरे सुनो ना बॉस, कॉल उठाकर स्पीकर पर कर रही हूँ!"
+                "जी बॉस, कॉल उठाकर स्पीकर पर कर रही हूँ।"
             } else {
-                "अभी लीजिए बॉस, कॉल उठा रही हूँ!"
+                "जी बॉस, कॉल उठा रही हूँ।"
             }
-            return BrainDecision(normalized, "answer_call", "", "", reply, steps)
+            return BrainDecision(normalized, "answer_call", "", "", reply, "caring", steps)
         }
 
-        // D. READ LATEST NOTIFICATION
         if (lower.contains("notification") || lower.contains("नोटिफिकेशन") || lower.contains("message aaya") || lower.contains("मैसेज आया")) {
             return BrainDecision(
                 normalized,
                 "read_notification",
                 "",
                 "",
-                "देखती हूँ बॉस क्या नया नोटिफ़िकेशन आया है!",
+                "देखती हूँ बॉस क्या आया है।",
+                "caring",
                 listOf(BrainStep("read_notification", "", ""))
             )
         }
 
-        // E. DIRECT REPLY TO LAST NOTIFICATION
         if (lower.startsWith("usko reply") || lower.startsWith("reply kar") || lower.startsWith("रिप्लाई कर") || lower.contains("reply bhejo")) {
             val replyBody = normalized
                 .replace(Regex("(?i)^(usko\\s+reply\\s+kar\\s*do\\s*(?:ki)?|reply\\s+kar\\s*do\\s*(?:ki)?|रिप्लाई\\s+कर\\s*दो\\s*(?:कि)?|reply\\s+bhejo\\s*(?:ki)?)"), "")
@@ -616,13 +661,13 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                     "reply_notification",
                     replyBody,
                     "",
-                    "चुटकी में हो गया बॉस! रिप्लाई भेज रही हूँ।",
+                    "जी बॉस, रिप्लाई भेज रही हूँ।",
+                    "caring",
                     listOf(BrainStep("reply_notification", replyBody, ""))
                 )
             }
         }
 
-        // F. OUTGOING CALL (+ SPEAKER)
         if (lower.contains("call karo") || lower.contains("call lagao") || lower.startsWith("call ")) {
             val wantSpeaker = lower.contains("speaker") || lower.contains("स्पीकर")
             val contact = normalized
@@ -630,9 +675,9 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                 .trim()
             if (contact.isNotEmpty()) {
                 val reply = if (wantSpeaker) {
-                    "अच्छा बाबा, अभी $contact को कॉल लगाकर स्पीकर ऑन कर रही हूँ!"
+                    "जी बॉस, $contact को कॉल लगाकर स्पीकर ऑन कर रही हूँ।"
                 } else {
-                    "अरे सुनो ना बॉस, अभी $contact को कॉल लगा रही हूँ!"
+                    "अच्छा ठीक है, लो बॉस—$contact को कॉल लगा रही हूँ।"
                 }
                 return BrainDecision(
                     normalized,
@@ -640,26 +685,25 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                     contact,
                     if (wantSpeaker) "speaker" else "",
                     reply,
+                    "caring",
                     listOf(BrainStep("call", contact, if (wantSpeaker) "speaker" else ""))
                 )
             }
         }
 
-        // G. Time / Battery / Storage
         if (lower.contains("time kya") || lower.contains("kitne baje") || lower.contains("टाइम क्या") || lower.contains("कितने बजे")) {
             val now = Date()
             val timeStr = SimpleDateFormat("hh:mm a", Locale("hi", "IN")).format(now)
             val dateStr = SimpleDateFormat("EEEE, d MMMM", Locale("hi", "IN")).format(now)
-            return BrainDecision(normalized, "chat", "", "", "बॉस, अभी $timeStr बज रहे हैं और आज $dateStr है।")
+            return BrainDecision(normalized, "chat", "", "", "बॉस, अभी $timeStr बजे हैं। आज $dateStr है।", "caring")
         }
         if (lower.contains("battery") && !lower.contains("saver")) {
-            return BrainDecision(normalized, "chat", "", "", getBatteryReport())
+            return BrainDecision(normalized, "chat", "", "", getBatteryReport(), "caring")
         }
         if (lower.contains("storage") || lower.contains("स्टोरेज")) {
-            return BrainDecision(normalized, "chat", "", "", getStorageReport())
+            return BrainDecision(normalized, "chat", "", "", getStorageReport(), "caring")
         }
 
-        // H. WhatsApp Location & Message
         if (lower.contains("whatsapp") && lower.contains("location")) {
             val locRegex = Regex("(?i)whatsapp\\s+(?:par|pe|mein|se)?\\s*(.+?)\\s+(?:ko|को)\\s+.*location")
             val match = locRegex.find(normalized)
@@ -670,32 +714,32 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                     "whatsapp_location",
                     contact,
                     "",
-                    "अभी लीजिए बॉस, $contact को व्हाट्सऐप पर लाइव लोकेशन भेज रही हूँ!",
+                    "जी बॉस, $contact को लाइव लोकेशन भेज रही हूँ।",
+                    "caring",
                     listOf(BrainStep("whatsapp_location", contact, ""))
                 )
             }
         }
-
         if (lower.contains("whatsapp") && (lower.contains("bhejo") || lower.contains("send") || lower.contains("message"))) {
-            val regex = Regex("(?i)whatsapp\\s+(?:par|pe|mein|se)?\\s*(.+?)\\s+(?:ko|को)\\s+(.+?)\\s+(?:bhejo|send|message)$")
+            val regex = Regex("(?i)whatsapp\\s+(?:par|pe|mein|se|per)?\\s*(.+?)\\s+(?:ko|को)\\s+(.+?)\\s+(?:bhejo|send|message)$")
             val match = regex.find(normalized)
             if (match != null) {
                 val contact = match.groupValues[1].trim()
-                val msg = match.groupValues[2].replace(Regex("(?i)^(ka message|message)\\s+"), "").trim()
+                val msg = match.groupValues[2].replace(Regex("(?i)^(ka message|message|yah message|ye message)\\s+"), "").trim()
                 if (contact.isNotEmpty() && msg.isNotEmpty()) {
                     return BrainDecision(
                         normalized,
                         "whatsapp",
                         contact,
                         msg,
-                        "चुटकी में हो गया बॉस! $contact को व्हाट्सऐप पर मैसेज भेज रही हूँ।",
+                        "जी बॉस, $contact को मैसेज भेज रही हूँ।",
+                        "caring",
                         listOf(BrainStep("whatsapp", contact, msg))
                     )
                 }
             }
         }
 
-        // I. YouTube Play (any topic: comedy video, songs, cartoons, etc.)
         if (lower.contains("youtube") && (lower.contains("play karo") || lower.contains("sunao") || lower.contains("search"))) {
             val query = normalized
                 .replace(Regex("(?i)(youtube\\s+(?:par|pe|mein|per)?|play karo|sunao|search karo)"), "")
@@ -706,28 +750,27 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                     "youtube_play",
                     query,
                     "",
-                    "मज़ा आ जाएगा बॉस! यूट्यूब पर $query चला रही हूँ!",
+                    "जी बॉस, यूट्यूब पर $query चला रही हूँ।",
+                    "happy",
                     listOf(BrainStep("youtube_play", query, ""))
                 )
             }
         }
 
-        // J. Screen Read
         if (lower.contains("screen padho") || lower.contains("screen read") || lower.contains("स्क्रीन") || lower.contains("kya likha hai")) {
-            return BrainDecision(normalized, "read_screen", "", "", "देखती हूँ बॉस स्क्रीन पर क्या लिखा है!", listOf(BrainStep("read_screen", "", "")))
+            return BrainDecision(normalized, "read_screen", "", "", "देखती हूँ बॉस स्क्रीन पर क्या लिखा है।", "caring", listOf(BrainStep("read_screen", "", "")))
         }
 
-        // K. Speaker / Vibrate / Torch / Brightness / Quick Settings
         if (lower.contains("speaker on") || lower.contains("स्पीकर on") || lower.contains("speaker par")) {
-            return BrainDecision(normalized, "speaker_toggle", "on", "", "ठीक है बॉस, स्पीकर ऑन कर दिया है!", listOf(BrainStep("speaker_toggle", "on", "")))
+            return BrainDecision(normalized, "speaker_toggle", "on", "", "जी बॉस, स्पीकर ऑन कर दिया।", "caring", listOf(BrainStep("speaker_toggle", "on", "")))
         }
         if (lower.contains("vibrate") || lower.contains("silent")) {
-            return BrainDecision(normalized, "ringer_mode", "vibrate", "", "ठीक है बॉस, फोन को वाइब्रेट मोड पर लगा दिया है!", listOf(BrainStep("ringer_mode", "vibrate", "")))
+            return BrainDecision(normalized, "ringer_mode", "vibrate", "", "जी बॉस, फोन वाइब्रेट पर कर दिया।", "caring", listOf(BrainStep("ringer_mode", "vibrate", "")))
         }
         if (lower.contains("torch") || lower.contains("flashlight") || lower.contains("टॉर्च")) {
             val state = if (lower.contains("off")) "off" else "on"
-            val msg = if (state == "on") "लीजिए बॉस, टॉर्च जला दी है!" else "टॉर्च बंद कर दी है बॉस!"
-            return BrainDecision(normalized, "torch", state, "", msg, listOf(BrainStep("torch", state, "")))
+            val msg = if (state == "on") "जी बॉस, टॉर्च जला दी।" else "टॉर्च बंद कर दी बॉस।"
+            return BrainDecision(normalized, "torch", state, "", msg, "caring", listOf(BrainStep("torch", state, "")))
         }
         if (lower.contains("brightness") || lower.contains("ब्राइटनेस")) {
             val mode = when {
@@ -735,14 +778,14 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                 lower.contains("kam") || lower.contains("down") || lower.contains("low") || lower.contains("कम") -> "down"
                 else -> "up"
             }
-            return BrainDecision(normalized, "brightness", mode, "", "अभी लीजिए बॉस, ब्राइटनेस सेट कर रही हूँ!", listOf(BrainStep("brightness", mode, "")))
+            return BrainDecision(normalized, "brightness", mode, "", "जी बॉस, ब्राइटनेस सेट कर रही हूँ।", "caring", listOf(BrainStep("brightness", mode, "")))
         }
 
         val isOff = lower.contains("off") || lower.contains("hata")
         val stateWord = if (isOff) "off" else "on"
         val stateHindi = if (isOff) "बंद" else "चालू"
         if (lower.contains("battery saver")) {
-            return BrainDecision(normalized, "battery_saver", stateWord, "", "चलो बॉस, बैटरी सेवर $stateHindi कर रही हूँ!", listOf(BrainStep("battery_saver", stateWord, "")))
+            return BrainDecision(normalized, "battery_saver", stateWord, "", "जी बॉस, बैटरी सेवर $stateHindi कर रही हूँ।", "caring", listOf(BrainStep("battery_saver", stateWord, "")))
         }
         val settingMap = listOf(
             "bluetooth" to "Bluetooth",
@@ -758,10 +801,10 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
         )
         for ((key, canonical) in settingMap) {
             if (lower.contains(key)) {
-                return BrainDecision(normalized, "quick_setting", canonical, stateWord, "अभी लीजिए बॉस, $canonical $stateHindi कर रही हूँ!", listOf(BrainStep("quick_setting", canonical, stateWord)))
+                return BrainDecision(normalized, "quick_setting", canonical, stateWord, "जी बॉस, $canonical $stateHindi कर रही हूँ।", "caring", listOf(BrainStep("quick_setting", canonical, stateWord)))
             }
         }
-        // L. Direct Open App
+
         if (lower.endsWith("kholo") || lower.endsWith("open karo") || lower.startsWith("open ") || lower.startsWith("kholo ")) {
             val appName = normalized
                 .replace(Regex("(?i)(kholo|open karo|^open\\s+|^kholo\\s+)"), "")
@@ -772,7 +815,8 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                     "open_app",
                     appName,
                     "",
-                    "अच्छा बाबा, अभी लीजिए आपका $appName खोल देती हूँ!",
+                    "अच्छा ठीक है, लो बॉस—$appName खोल दिया।",
+                    "caring",
                     listOf(BrainStep("open_app", appName, ""))
                 )
             }
@@ -783,13 +827,13 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
 
     private fun planWithGeminiBrain(geminiKey: String, transcript: String, memoryContext: String): BrainDecision? {
         val models = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
-        val userText = if (memoryContext.isNotBlank()) "पिछली बात: ${memoryContext.takeLast(100)}\nनया आदेश: $transcript" else "नया आदेश: $transcript"
+        val userText = if (memoryContext.isNotBlank()) "पिछली बातें: ${memoryContext.takeLast(350)}\nनया आदेश: $transcript" else "नया आदेश: $transcript"
 
         for (model in models) {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$geminiKey"
             val genConfig = JSONObject().apply {
-                put("temperature", 0.25)
-                put("maxOutputTokens", 220)
+                put("temperature", 0.35)
+                put("maxOutputTokens", 200)
                 put("responseMimeType", "application/json")
                 if (model.contains("2.5")) {
                     put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
@@ -867,10 +911,12 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
         return try {
             val obj = JSONObject(content.substring(start, end + 1))
             val mode = obj.optString("mode", "chat")
-            val rawReply = obj.optString("reply", "").trim().ifEmpty { "हाँ जी बॉस, बोलिए ना! आज क्या मज़ेदार काम करना है?" }
+            val mood = obj.optString("mood", "caring").trim().lowercase().ifEmpty { "caring" }
+            currentMood = mood
+            val rawReply = obj.optString("reply", "").trim().ifEmpty { "जी बॉस, बोलो।" }
             val reply = enforcePlayfulFemaleHindi(rawReply)
 
-            if (mode == "chat") return BrainDecision(transcript, "chat", "", "", reply)
+            if (mode == "chat") return BrainDecision(transcript, "chat", "", "", reply, mood)
 
             val stepsArr = obj.optJSONArray("steps")
             val parsedSteps = mutableListOf<BrainStep>()
@@ -885,8 +931,8 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                 }
             }
 
-            if (parsedSteps.isEmpty()) return BrainDecision(transcript, "chat", "", "", reply)
-            BrainDecision(transcript, parsedSteps.first().action, parsedSteps.first().target, parsedSteps.first().extra, reply, parsedSteps)
+            if (parsedSteps.isEmpty()) return BrainDecision(transcript, "chat", "", "", reply, mood)
+            BrainDecision(transcript, parsedSteps.first().action, parsedSteps.first().target, parsedSteps.first().extra, reply, mood, parsedSteps)
         } catch (_: Exception) {
             null
         }
@@ -898,9 +944,9 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
             val level = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scale = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
             val pct = if (level >= 0 && scale > 0) (level * 100 / scale) else -1
-            if (pct >= 0) "बॉस, अभी आपके फोन में $pct प्रतिशत बैटरी बची हुई है!" else "बैटरी की जानकारी अभी नहीं दिख रही है बॉस।"
+            if (pct >= 0) "बॉस, अभी $pct प्रतिशत बैटरी बची है।" else "बैटरी नहीं दिख रही बॉस।"
         } catch (_: Exception) {
-            "बैटरी चेक करने में थोड़ी दिक्कत आ गई बॉस।"
+            "बैटरी चेक करने में दिक्कत आ गई बॉस।"
         }
     }
 
@@ -909,16 +955,15 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
             val stat = StatFs(Environment.getDataDirectory().path)
             val totalGb = String.format(Locale.US, "%.1f", (stat.blockCountLong * stat.blockSizeLong) / (1024.0 * 1024.0 * 1024.0))
             val freeGb = String.format(Locale.US, "%.1f", (stat.availableBlocksLong * stat.blockSizeLong) / (1024.0 * 1024.0 * 1024.0))
-            "आपके फोन में कुल $totalGb जीबी में से $freeGb जीबी स्टोरेज खाली है बॉस!"
+            "बॉस, $totalGb जीबी में से $freeGb जीबी खाली है।"
         } catch (_: Exception) {
-            "स्टोरेज की जानकारी अभी नहीं मिल पाई बॉस।"
+            "स्टोरेज की जानकारी नहीं मिली बॉस।"
         }
     }
 
     fun enforcePlayfulFemaleHindi(text: String): String {
         return text
             .replace("जानू", "बॉस")
-            .replace("लो बॉस", "लीजिए बॉस")
             .replace("रहा हूँ", "रही हूँ")
             .replace("करता हूँ", "करती हूँ")
             .replace("सकता हूँ", "सकती हूँ")
@@ -945,7 +990,7 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                 if (memoryContext.isNotBlank()) {
                     put(JSONObject().apply {
                         put("role", "user")
-                        put("content", "संदर्भ: ${memoryContext.takeLast(120)}")
+                        put("content", "संदर्भ: ${memoryContext.takeLast(300)}")
                     })
                 }
                 put(JSONObject().apply {
@@ -956,8 +1001,8 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
             val payload = JSONObject().apply {
                 put("model", modelName)
                 put("messages", messages)
-                put("temperature", 0.3)
-                put("max_tokens", 200)
+                put("temperature", 0.35)
+                put("max_tokens", 180)
             }
             try {
                 client.newCall(
@@ -977,7 +1022,7 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
             } catch (_: Exception) {
             }
         }
-        return BrainDecision(transcript, "chat", "", "", "अच्छा बाबा, एक बार फिर से बोलिए ना बॉस, मैं बड़े ध्यान से सुन रही हूँ!")
+        return BrainDecision(transcript, "chat", "", "", "बॉस, एक बार फिर से बोलो ना।", "caring")
     }
 
     fun summarizeScreenTextInHindi(rawScreenText: String): String {
@@ -995,7 +1040,7 @@ ${if (memoryContext.isNotBlank()) "Context: ${memoryContext.takeLast(100)}" else
                                 JSONArray().put(
                                     JSONObject().put(
                                         "text",
-                                        "स्क्रीन पर लिखे इस टेक्स्ट को 2 छोटे, प्यारे और केयरिंग हिंदी वाक्यों में स्त्रीलिंग भाषा में समझाओ (बिना 'जानू' शब्द के):\n${rawScreenText.take(800)}"
+                                        "स्क्रीन पर लिखे इस टेक्स्ट को 2 छोटे, नेचुरल हिंदी वाक्यों में स्त्रीलिंग भाषा में समझाओ (बिना 'जानू' शब्द के):\n${rawScreenText.take(800)}"
                                     )
                                 )
                             )
