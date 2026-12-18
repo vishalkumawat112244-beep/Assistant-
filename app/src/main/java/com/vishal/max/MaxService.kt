@@ -119,15 +119,25 @@ class MaxService : Service() {
         } catch (_: Exception) {
         }
 
-        // Initialize TouchGuard (Intruder Motion Alert)
+        // Initialize TouchGuard (Intruder Selfie + Full Volume + Motion Alert)
         touchGuard = TouchGuardManager(this) {
             serviceScope.launch {
-                val alertMsg = "Alert boss! Aapka phone kisi ne chhua hai!"
-                lastAssistantReply.value = alertMsg
-                startSpeakingLipSync(alertMsg)
-                brain.speakText(alertMsg)
-                speakingAnimJob?.cancel()
-                overlayController?.updateState(RobotMood.IDLE, "", 0f)
+                maximizeMediaVolume()
+                CameraHelper.captureSilentPhoto(this@MaxService, useFrontCamera = true) { success, _ ->
+                    serviceScope.launch(Dispatchers.Main) {
+                        val alertMsg = if (success) {
+                            "Boss, aapka phone kisi ne chhua hai! Maine uski photo le li hai."
+                        } else {
+                            "Boss, aapka phone kisi ne chhua hai!"
+                        }
+                        lastAssistantReply.value = alertMsg
+                        brain.stopSpeaking()
+                        startSpeakingLipSync(alertMsg)
+                        brain.speakText(alertMsg)
+                        speakingAnimJob?.cancel()
+                        overlayController?.updateState(RobotMood.IDLE, "", 0f)
+                    }
+                }
             }
         }
 
