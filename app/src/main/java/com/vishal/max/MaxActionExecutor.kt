@@ -128,7 +128,7 @@ class MaxActionExecutor(private val context: Context) {
                 if (notif == null) {
                     ExecutionOutcome("No notif to reply", "बॉस, अभी कोई पिछला मैसेज नहीं दिख रहा जिस पर रिप्लाई करूँ।")
                 } else {
-                    val sentDirect = sendDirectNotificationReply(notif, step.target)
+                    val sentDirect = sendDirectNotificationReply(context, notif, step.target)
                     if (sentDirect) {
                         ExecutionOutcome(
                             "Replied to ${notif.sender}",
