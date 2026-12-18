@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
@@ -49,13 +50,12 @@ class MaxService : Service() {
 
         val isServiceRunning = MutableStateFlow(false)
         val isListeningNow = MutableStateFlow(false)
-        val lastDebugStatus = MutableStateFlow("Instant Active: 'Hey Siri' sun raha hai")
+        val lastDebugStatus = MutableStateFlow("Instant Active: 'Hey Max' sun raha hai")
         val lastUserTranscript = MutableStateFlow("")
         val lastAssistantReply = MutableStateFlow("")
 
         var instance: MaxService? = null
 
-        // Strictly ONLY clean English quick-launch phrases so Hindi sentences never get misheard by Vosk!
         private val OFFLINE_QUICK_GRAMMAR = JSONArray(
             listOf(
                 "open youtube", "open whatsapp", "open instagram", "open play store",
@@ -63,6 +63,7 @@ class MaxService : Service() {
                 "open maps", "open chatgpt", "open meesho", "open amazon",
                 "good night", "good morning", "torch on", "torch off",
                 "wifi on", "wifi off", "bluetooth on", "bluetooth off",
+                "touch guard on", "touch guard off", "where are you",
                 "[unk]"
             )
         ).toString()
@@ -73,6 +74,7 @@ class MaxService : Service() {
     private lateinit var executor: MaxActionExecutor
     private var wakeEngine: WakeWordEngine? = null
     private var overlayController: MaxOverlayController? = null
+    private var touchGuard: TouchGuardManager? = null
     private var speakingAnimJob: Job? = null
     private var lastAnnouncedCallTime = 0L
 
@@ -105,6 +107,18 @@ class MaxService : Service() {
         createNotificationChannel()
         startForegroundSafe()
         isServiceRunning.value = true
+
+        // Initialize TouchGuard (Intruder Motion Alert)
+        touchGuard = TouchGuardManager(this) {
+            serviceScope.launch {
+                val alertMsg = "Alert boss! Aapka phone kisi ne chhua hai!"
+                lastAssistantReply.value = alertMsg
+                startSpeakingLipSync(alertMsg)
+                brain.speakText(alertMsg)
+                speakingAnimJob?.cancel()
+                overlayController?.updateState(RobotMood.IDLE, "", 0f)
+            }
+        }
 
         try {
             registerReceiver(callStateReceiver, IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED))
@@ -173,14 +187,20 @@ class MaxService : Service() {
             wakeEngine?.resume()
         } else {
             wakeEngine?.pause()
-            lastDebugStatus.value = "Background 'Hey Siri' OFF hai"
+            lastDebugStatus.value = "Background 'Hey Max' OFF hai"
         }
     }
 
     private fun startForegroundSafe() {
-        val notif = buildNotification("Hey AI • Listening for 'Hey Siri'")
+        val notif = buildNotification("Hey Max • Listening for 'Hey Max'")
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else {
                 startForeground(NOTIF_ID, notif)
@@ -206,7 +226,7 @@ class MaxService : Service() {
             isListeningNow.value = true
             overlayController?.show()
             overlayController?.updateState(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
-            updateNotification("Hey AI • Sun rahi hoon...")
+            updateNotification("Hey Max • Sun rahi hoon...")
 
             val (wavBytes, offlineHeard) = withContext(Dispatchers.IO) {
                 if (playBeep) brain.playInstantWakeBeep()
@@ -215,6 +235,22 @@ class MaxService : Service() {
             isListeningNow.value = false
 
             if (wavBytes != null && wavBytes.size > 2000) {
+                // 0. Check direct offline custom features first
+                val lowerOffline = offlineHeard.lowercase()
+                if (lowerOffline == "touch guard on") {
+                    touchGuard?.startGuard()
+                    speakAndFinish("TouchGuard on kar diya hai boss. Koi phone chhuega toh bata dungi!")
+                    return
+                } else if (lowerOffline == "touch guard off") {
+                    touchGuard?.stopGuard()
+                    speakAndFinish("TouchGuard band kar diya hai boss.")
+                    return
+                } else if (lowerOffline == "where are you") {
+                    maximizeMediaVolume()
+                    speakAndFinish("Boss, main yahan hoon! Mujhe yahan se utha lijiye!")
+                    return
+                }
+
                 // 1. 0.3s OFFLINE LAUNCH (only if exact clean phrase matched without [unk])
                 val instantDecision = if (offlineHeard.isNotBlank()) {
                     brain.tryInstantOfflineMatch(offlineHeard)
@@ -233,6 +269,34 @@ class MaxService : Service() {
 
                 if (decision.action != "silent" && decision.userSaid.isNotBlank()) {
                     lastUserTranscript.value = decision.userSaid
+                    val lowerSaid = decision.userSaid.lowercase()
+
+                    // Handle Hindi/English custom voice features directly
+                    when {
+                        lowerSaid.contains("touch guard off") ||
+                            lowerSaid.contains("guard band") ||
+                            lowerSaid.contains("touchguard band") -> {
+                            touchGuard?.stopGuard()
+                            speakAndFinish("TouchGuard band kar diya hai boss.")
+                            return
+                        }
+                        lowerSaid.contains("touch guard") ||
+                            lowerSaid.contains("touchguard") ||
+                            lowerSaid.contains("koi touch kare") ||
+                            lowerSaid.contains("chhue to") -> {
+                            touchGuard?.startGuard()
+                            speakAndFinish("Theek hai boss, TouchGuard on kar diya hai. Koi phone chhuega toh turant bata dungi!")
+                            return
+                        }
+                        lowerSaid.contains("kahan ho tum") ||
+                            lowerSaid.contains("where are you") ||
+                            lowerSaid.contains("kaha ho tum") -> {
+                            maximizeMediaVolume()
+                            speakAndFinish("Boss, main yahan hoon!")
+                            return
+                        }
+                    }
+
                     overlayController?.updateState(RobotMood.THINKING, decision.userSaid, 0.25f)
 
                     overlayController?.setPassThrough(true)
@@ -271,8 +335,25 @@ class MaxService : Service() {
             isProcessingCommand = false
             overlayController?.setPassThrough(false)
             overlayController?.updateState(RobotMood.IDLE, "", 0f)
-            updateNotification("Hey AI • Listening for 'Hey Siri'")
+            updateNotification("Hey Max • Listening for 'Hey Max'")
             syncWakeEngineWithPrefs()
+        }
+    }
+
+    private suspend fun speakAndFinish(message: String) {
+        lastAssistantReply.value = message
+        startSpeakingLipSync(message)
+        brain.speakText(message)
+        speakingAnimJob?.cancel()
+        overlayController?.updateState(RobotMood.IDLE, "", 0f)
+    }
+
+    private fun maximizeMediaVolume() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0)
+        } catch (_: Exception) {
         }
     }
 
@@ -366,7 +447,6 @@ class MaxService : Service() {
                         silenceMs = 0L
                     } else if (heardSpeech) {
                         silenceMs += chunkMs
-                        // Ultra-snappy 340ms end-of-speech cutoff!
                         if (silenceMs >= 340L) break
                     } else if (System.currentTimeMillis() - startTime > 2800L) {
                         break
@@ -388,7 +468,6 @@ class MaxService : Service() {
 
         if (!heardSpeech) return Pair(null, "")
 
-        // If Vosk heard ANY unknown Hindi word ("[unk]"), discard offline match and send full sentence to Gemini!
         val cleanOffline = if (rawOfflineText.contains("[unk]")) "" else rawOfflineText
         return Pair(pcmToWav(pcmOut.toByteArray(), sampleRate), cleanOffline)
     }
@@ -420,7 +499,7 @@ class MaxService : Service() {
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(CHANNEL_ID, "Hey AI Background Listener", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(CHANNEL_ID, "Hey Max Background Listener", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
@@ -428,7 +507,7 @@ class MaxService : Service() {
     private fun buildNotification(text: String): Notification {
         val openIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Hey AI")
+            .setContentTitle("Hey Max")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
@@ -445,6 +524,7 @@ class MaxService : Service() {
             unregisterReceiver(callStateReceiver)
         } catch (_: Exception) {
         }
+        touchGuard?.stopGuard()
         speakingAnimJob?.cancel()
         wakeEngine?.stop()
         brain.stopSpeaking()
