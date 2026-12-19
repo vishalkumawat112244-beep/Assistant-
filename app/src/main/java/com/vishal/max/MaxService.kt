@@ -140,6 +140,11 @@ class MaxService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (ForceUpdateChecker.isUpdateBlocked) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         startForegroundSafe()
         overlayController?.show()
         when (intent?.action) {
