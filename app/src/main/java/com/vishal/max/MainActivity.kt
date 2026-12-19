@@ -17,7 +17,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -78,6 +78,8 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        checkMandatoryUpdate()
+
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -87,6 +89,20 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 HeyAiVoicelyApp()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkMandatoryUpdate()
+    }
+
+    private fun checkMandatoryUpdate() {
+        lifecycleScope.launch {
+            val update = ForceUpdateChecker.checkForMandatoryUpdate(this@MainActivity)
+            if (update != null && !isFinishing) {
+                ForceUpdateChecker.showNonCancelableUpdateDialog(this@MainActivity, update)
             }
         }
     }
@@ -100,6 +116,7 @@ private fun hasMicPerm(context: Context): Boolean {
 }
 
 private fun startMaxBackgroundService(context: Context) {
+    if (ForceUpdateChecker.isUpdateBlocked) return
     val intent = Intent(context, MaxService::class.java)
     try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -205,6 +222,7 @@ fun HeyAiVoicelyApp() {
             isThinking = isProcessing,
             statusText = aiReplyText,
             onMicClick = {
+                if (ForceUpdateChecker.isUpdateBlocked) return@HeyShriHomeScreen
                 val intent = Intent(context, MaxService::class.java).apply {
                     action = MaxService.ACTION_START_LISTENING
                 }
@@ -218,6 +236,7 @@ fun HeyAiVoicelyApp() {
                 }
             },
             onSendText = { typedText ->
+                if (ForceUpdateChecker.isUpdateBlocked) return@HeyShriHomeScreen
                 scope.launch {
                     isProcessing = true
                     aiReplyText = "Soch rahi hoon..."
