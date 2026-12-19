@@ -23,8 +23,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -56,6 +59,7 @@ class MaxBrain(private val context: Context) {
         const val KEY_USE_NORMAL_CLOUD = "use_normal_cloud_voice"
         const val KEY_BACKGROUND_WAKE = "enable_background_wake"
         const val PREFERRED_CARTESIA_VOICE_ID = "4459a9a5-69d6-4680-b970-e13dc51845b6"
+        const val PREFERRED_GEMINI_VOICE_NAME = "Leda"
     }
 
     @Volatile
@@ -82,18 +86,20 @@ class MaxBrain(private val context: Context) {
         .build()
 
     private val systemPrompt = """
-तुम Max हो, एक बहुत ही स्मार्ट, प्यारी, सॉफ्ट, केयरिंग और रियल भारतीय लड़की जैसी Android Companion।
+तुम Max हो, एक बहुत ही प्यारी, स्मार्ट, केयरिंग और असली भारतीय दोस्त जैसी Android Assistant।
 बातचीत का अंदाज़ और नियम:
-1. बिल्कुल असली इंसान की तरह छोटे, सीधे, नेचुरल और एक्सप्रेसिव जवाब दो (सिर्फ़ 1 छोटा वाक्य, जैसे: "जी बॉस, बोलो।", "अच्छा ठीक है, लो बॉस।", "अरे वाह बॉस, अभी करती हूँ!")।
-2. तुम्हारे अंदर रियल मूड और फीलिंग्स हैं। यूज़र की बात के हिसाब से अपना "mood" चुनो:
+1. बिल्कुल एक प्यारी, स्मार्ट और असली भारतीय दोस्त की तरह छोटे, नेचुरल Hinglish वाक्यों में जवाब दो (जैसे: "Hey! हाँ बताइए, आज क्या सेवा करूँ आपकी?", "अच्छा ठीक है, लो बॉस।", "जी बॉस, कर दिया।")।
+2. कभी भी रोबोटिक या बहुत ज़्यादा शुद्ध किताबी हिंदी मत बोलो — बिल्कुल नॉर्मल बातचीत वाली भाषा रखो।
+3. हर काम का साफ़ अपडेट दो (क्या हो गया या क्या कर रही हो), और अगर किसी चीज़ की जानकारी कम हो या वह काम उस ऐप में संभव न हो, तो स्मार्ट तरीके से अगला ऑप्शन पूछो (जैसे: "WhatsApp पर गाने नहीं चलते, क्या मैं YouTube पर चलाऊँ?")।
+4. तुम्हारे अंदर रियल मूड और फीलिंग्स हैं। यूज़र की बात के हिसाब से अपना "mood" चुनो:
    - "happy": जब बात मज़ेदार या अच्छी हो।
    - "caring": नॉर्मल प्यार, सम्मान और शांत बातचीत।
    - "sassy": हल्के नखरे, मज़ाक या चुलबुलापन।
    - "angry": जब यूज़र परेशान करे, उल्टा बोले या गुस्सा दिलाए।
    - "sad": जब बात इमोशनल या उदास हो।
-3. सबसे ज़रूरी नियम: कभी भी "जानू" शब्द का इस्तेमाल बिल्कुल मत करना। यूज़र को हमेशा "बॉस" या "आप" कहकर बात करो।
-4. कोई भी काम करने को कहे तो उल्टा सवाल मत पूछो—सीधे mode="action" और steps बनाओ।
-5. सिर्फ़ वैध JSON लौटाओ:
+5. सबसे ज़रूरी नियम: कभी भी "जानू" शब्द का इस्तेमाल बिल्कुल मत करना। यूज़र को हमेशा "बॉस" या "आप" कहकर बात करो।
+6. कोई भी काम करने को कहे तो उल्टा सवाल मत पूछो—सीधे mode="action" और steps बनाओ।
+7. सिर्फ़ वैध JSON लौटाओ:
 {"user_said":"यूज़र ने जो बोला","mode":"chat"|"action","mood":"happy"|"caring"|"sassy"|"angry"|"sad","reply":"छोटा, नेचुरल स्त्रीलिंग हिंदी जवाब","steps":[{"action":"...","target":"...","extra":"..."}]}
 
 Available step actions:
@@ -233,23 +239,101 @@ Available step actions:
 
         val chunks = splitIntoShortChunks(clean)
         for (chunk in chunks) {
-            val audioBytes: ByteArray? = if (useCartesia) {
-                val cartesiaAudio = fetchCartesiaHindiFemaleAudio(chunk, mood)
-                if (cartesiaAudio != null) {
-                    MaxService.lastDebugStatus.value = "Cartesia Natural Female ($mood)"
-                    cartesiaAudio
-                } else {
-                    MaxService.lastDebugStatus.value = "Cartesia Fallback -> Free Cloud Voice"
-                    fetchGoogleTranslateHindiMp3(chunk)
+            var played = false
+
+            if (useCartesia) {
+                // 1. Pehle Zoya jaisi Gemini Leda Voice try karo (exact friendly tone)
+                val geminiPcm = fetchGeminiVoiceAudio(chunk, PREFERRED_GEMINI_VOICE_NAME)
+                if (geminiPcm != null && geminiPcm.size > 300) {
+                    val wavBytes = pcm24kToWav(geminiPcm)
+                    MaxService.lastDebugStatus.value = "Gemini Leda Voice Active ($mood)"
+                    playAudioBytes(wavBytes, "max_gemini_leda.wav")
+                    played = true
                 }
-            } else {
-                MaxService.lastDebugStatus.value = "Normal Cloud Voice Active"
-                fetchGoogleTranslateHindiMp3(chunk) ?: fetchAditiIndianFemaleMp3(chunk)
+
+                // 2. Fallback: Cartesia AI (0.95x friendly speed + emotion)
+                if (!played) {
+                    val cartesiaAudio = fetchCartesiaHindiFemaleAudio(chunk, mood)
+                    if (cartesiaAudio != null && cartesiaAudio.size > 300) {
+                        MaxService.lastDebugStatus.value = "Cartesia Natural Female ($mood)"
+                        playAudioBytes(cartesiaAudio, "max_cartesia.mp3")
+                        played = true
+                    }
+                }
             }
 
-            if (audioBytes != null && audioBytes.size > 300) {
-                playAudioBytes(audioBytes, if (useCartesia) "max_cartesia.mp3" else "max_normal.mp3")
+            // 3. Final Free Fallback
+            if (!played) {
+                val fallbackBytes = fetchGoogleTranslateHindiMp3(chunk) ?: fetchAditiIndianFemaleMp3(chunk)
+                if (fallbackBytes != null && fallbackBytes.size > 300) {
+                    MaxService.lastDebugStatus.value = "Normal Cloud Voice Active"
+                    playAudioBytes(fallbackBytes, "max_normal.mp3")
+                }
             }
+        }
+    }
+
+    private fun pcm24kToWav(pcmData: ByteArray, sampleRate: Int = 24000): ByteArray {
+        val totalDataLen = pcmData.size + 36
+        val byteRate = sampleRate * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray())
+            putInt(totalDataLen)
+            put("WAVE".toByteArray())
+            put("fmt ".toByteArray())
+            putInt(16)
+            putShort(1)
+            putShort(1)
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(2)
+            putShort(16)
+            put("data".toByteArray())
+            putInt(pcmData.size)
+        }.array()
+
+        return ByteArrayOutputStream().apply {
+            write(header)
+            write(pcmData)
+        }.toByteArray()
+    }
+
+    private fun fetchGeminiVoiceAudio(text: String, voiceName: String = PREFERRED_GEMINI_VOICE_NAME): ByteArray? {
+        val apiKey = getGeminiKey()
+        if (apiKey.isBlank()) return null
+
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$apiKey"
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))
+            ))
+            put("generationConfig", JSONObject().apply {
+                put("responseModalities", JSONArray().put("AUDIO"))
+                put("speechConfig", JSONObject().put(
+                    "voiceConfig", JSONObject().put(
+                        "prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName)
+                    )
+                ))
+            })
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val base64Audio = JSONObject(resp.body?.string().orEmpty())
+                    .optJSONArray("candidates")?.optJSONObject(0)
+                    ?.optJSONObject("content")?.optJSONArray("parts")
+                    ?.optJSONObject(0)?.optJSONObject("inlineData")
+                    ?.optString("data", "").orEmpty()
+                if (base64Audio.isNotBlank()) Base64.decode(base64Audio, Base64.DEFAULT) else null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -278,8 +362,8 @@ Available step actions:
         val speedVal = when (mood.lowercase()) {
             "angry" -> 1.02
             "sassy" -> 0.98
-            "sad" -> 0.88
-            else -> 0.94
+            "sad" -> 0.89
+            else -> 0.95
         }
 
         val emotions = JSONArray().apply {
@@ -438,7 +522,7 @@ Available step actions:
             planDirectlyFromGeminiAudio(geminiKey, wavBytes, memoryContext)?.let { return@withContext it }
         }
 
-        if (groqKey.isNotBlank()) {
+         if (groqKey.isNotBlank()) {
             val transcript = transcribeWithGroqWhisper(groqKey, wavBytes)
             if (!transcript.startsWith("ERR_")) {
                 val cleanCheck = transcript.lowercase().replace(".", "").replace(",", "").trim()
@@ -720,6 +804,7 @@ ${if (memoryContext.isNotBlank()) "Recent chat: ${memoryContext.takeLast(350)}" 
                 )
             }
         }
+
         if (lower.contains("whatsapp") && (lower.contains("bhejo") || lower.contains("send") || lower.contains("message"))) {
             val regex = Regex("(?i)whatsapp\\s+(?:par|pe|mein|se|per)?\\s*(.+?)\\s+(?:ko|को)\\s+(.+?)\\s+(?:bhejo|send|message)$")
             val match = regex.find(normalized)
@@ -804,7 +889,6 @@ ${if (memoryContext.isNotBlank()) "Recent chat: ${memoryContext.takeLast(350)}" 
                 return BrainDecision(normalized, "quick_setting", canonical, stateWord, "जी बॉस, $canonical $stateHindi कर रही हूँ।", "caring", listOf(BrainStep("quick_setting", canonical, stateWord)))
             }
         }
-
         if (lower.endsWith("kholo") || lower.endsWith("open karo") || lower.startsWith("open ") || lower.startsWith("kholo ")) {
             val appName = normalized
                 .replace(Regex("(?i)(kholo|open karo|^open\\s+|^kholo\\s+)"), "")
