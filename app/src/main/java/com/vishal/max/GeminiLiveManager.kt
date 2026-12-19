@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -40,6 +41,7 @@ class GeminiLiveManager(
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
     private var micJob: Job? = null
+    private var setupTimeoutJob: Job? = null
 
     @Volatile
     private var isConnected = false
@@ -50,6 +52,9 @@ class GeminiLiveManager(
     @Volatile
     private var isModelSpeaking = false
 
+    @Volatile
+    private var closedAlready = false
+
     private val systemInstruction = """
 तुम Max हो — एक स्मार्ट, प्यारी, कॉन्फ़िडेंट और चुलबुली भारतीय दोस्त जैसी Android Voice Assistant।
 नियम:
@@ -59,27 +64,53 @@ class GeminiLiveManager(
 4. काम पूरा होने के बाद छोटे और प्यारे अंदाज़ में बता दो कि काम हो गया।
 """.trimIndent()
 
+    private fun reportError(msg: String) {
+        MaxService.lastDebugStatus.value = msg
+        onStateChanged(RobotMood.IDLE, msg, 0f)
+    }
+
     fun startLiveSession() {
         if (isConnected) return
-        val apiKey = BuildConfig.GEMINI_API_KEY.trim()
+        closedAlready = false
+
+        val apiKey = try {
+            BuildConfig.GEMINI_API_KEY.trim()
+        } catch (_: Exception) {
+            ""
+        }
+
         if (apiKey.isBlank()) {
-            onStateChanged(RobotMood.IDLE, "GEMINI_API_KEY missing!", 0f)
-            onSessionClosed()
+            reportError("GEMINI_API_KEY blank hai!")
+            stopLiveSession()
             return
         }
 
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$apiKey"
         val request = Request.Builder().url(url).build()
 
+        MaxService.lastDebugStatus.value = "Connecting live..."
         onStateChanged(RobotMood.THINKING, "Connecting live...", 0.25f)
         initAudioTrack()
         webSocket = client.newWebSocket(request, socketListener)
+
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = scope.launch {
+            delay(10000L)
+            if (!isSetupComplete && !closedAlready) {
+                reportError("Timeout: Server ne setupComplete nahi bheja")
+                stopLiveSession()
+            }
+        }
     }
 
     fun stopLiveSession() {
+        if (closedAlready) return
+        closedAlready = true
         isConnected = false
         isSetupComplete = false
         isModelSpeaking = false
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
         micJob?.cancel()
         micJob = null
 
@@ -136,6 +167,8 @@ class GeminiLiveManager(
     private val socketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             isConnected = true
+            MaxService.lastDebugStatus.value = "WS Open, sending setup..."
+            onStateChanged(RobotMood.THINKING, "Setup bhej raha hai...", 0.3f)
             sendSetupMessage(webSocket)
         }
 
@@ -144,11 +177,15 @@ class GeminiLiveManager(
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            onStateChanged(RobotMood.IDLE, "Live error: ${t.message}", 0f)
+            val code = response?.code?.let { "HTTP $it " } ?: ""
+            reportError("Live Fail: $code${t.message ?: "unknown"}")
             stopLiveSession()
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (code != 1000) {
+                reportError("Closed $code: ${reason.ifBlank { "no reason" }}")
+            }
             stopLiveSession()
         }
     }
@@ -156,7 +193,7 @@ class GeminiLiveManager(
     private fun sendSetupMessage(ws: WebSocket) {
         val setup = JSONObject().apply {
             put("setup", JSONObject().apply {
-                put("model", "models/gemini-2.5-flash-native-audio-preview-09-2025")
+                put("model", "models/gemini-2.5-flash-native-audio-preview-12-2025")
                 put("generationConfig", JSONObject().apply {
                     put("responseModalities", JSONArray().put("AUDIO"))
                     put("speechConfig", JSONObject().apply {
@@ -215,8 +252,17 @@ class GeminiLiveManager(
         try {
             val obj = JSONObject(rawJson)
 
+            if (obj.has("error")) {
+                val errMsg = obj.optJSONObject("error")?.optString("message", rawJson) ?: rawJson
+                reportError("Server Error: ${errMsg.take(80)}")
+                stopLiveSession()
+                return
+            }
+
             if (obj.has("setupComplete")) {
                 isSetupComplete = true
+                setupTimeoutJob?.cancel()
+                MaxService.lastDebugStatus.value = "Live Connected! Boliye Boss..."
                 onStateChanged(RobotMood.LISTENING, "Boliye Boss...", 0.4f)
                 startMicStreaming()
                 return
@@ -265,7 +311,8 @@ class GeminiLiveManager(
                 isModelSpeaking = false
                 onStateChanged(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            reportError("Parse Err: ${e.message}")
         }
     }
 
