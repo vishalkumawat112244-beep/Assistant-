@@ -247,7 +247,6 @@ class MaxService : Service() {
             overlayController?.updateState(RobotMood.SPEAKING, "Ji boss, boliye...", 0.6f)
             updateNotification("Hey Max • Ji boss, boliye...")
 
-            // Instant wake greeting
             if (playBeep) {
                 brain.speakText("जी बॉस, बोलिए।", "caring")
             }
@@ -493,7 +492,7 @@ class MaxService : Service() {
         return Pair(pcmToWav(pcmOut.toByteArray(), sampleRate), cleanOffline)
     }
 
-    private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
+     private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
         val totalDataLen = pcmData.size + 36
         val byteRate = sampleRate * 2
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
