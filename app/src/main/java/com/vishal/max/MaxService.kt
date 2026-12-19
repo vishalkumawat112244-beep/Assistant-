@@ -12,10 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -31,14 +28,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import org.vosk.Recognizer
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.abs
 
 class MaxService : Service() {
 
@@ -56,18 +45,6 @@ class MaxService : Service() {
         val lastAssistantReply = MutableStateFlow("")
 
         var instance: MaxService? = null
-
-        private val OFFLINE_QUICK_GRAMMAR = JSONArray(
-            listOf(
-                "open youtube", "open whatsapp", "open instagram", "open play store",
-                "open pinterest", "open camera", "open settings", "open chrome",
-                "open maps", "open chatgpt", "open meesho", "open amazon",
-                "good night", "good morning", "torch on", "torch off",
-                "wifi on", "wifi off", "bluetooth on", "bluetooth off",
-                "touch guard on", "touch guard off", "where are you",
-                "[unk]"
-            )
-        ).toString()
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -78,6 +55,7 @@ class MaxService : Service() {
     private var touchGuard: TouchGuardManager? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var speakingAnimJob: Job? = null
+    private var liveManager: GeminiLiveManager? = null
     private var lastAnnouncedCallTime = 0L
 
     @Volatile
@@ -229,143 +207,51 @@ class MaxService : Service() {
         }
     }
 
-    private suspend fun handleWakeTriggered(playBeep: Boolean = true) {
-        if (isProcessingCommand) return
+    private fun handleWakeTriggered(playBeep: Boolean = true) {
+        if (isProcessingCommand) {
+            liveManager?.stopLiveSession()
+            return
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             lastDebugStatus.value = "Mic permission required"
             return
         }
 
         isProcessingCommand = true
+        isListeningNow.value = true
         wakeEngine?.pause()
         brain.stopSpeaking()
         speakingAnimJob?.cancel()
 
-        try {
-            isListeningNow.value = true
-            overlayController?.show()
-            overlayController?.updateState(RobotMood.SPEAKING, "Ji boss, boliye...", 0.6f)
-            updateNotification("Hey Max • Ji boss, boliye...")
-
-            if (playBeep) {
-                brain.speakText("जी बॉस, बोलिए।", "caring")
-            }
-
-            overlayController?.updateState(RobotMood.LISTENING, "Boliye Boss...", 0.35f)
-            val (wavBytes, offlineHeard) = withContext(Dispatchers.IO) {
-                if (playBeep) brain.playInstantWakeBeep()
-                recordCommandFast()
-            }
-            isListeningNow.value = false
-
-            if (wavBytes != null && wavBytes.size > 2000) {
-                val lowerOffline = offlineHeard.lowercase()
-                if (lowerOffline == "touch guard on") {
-                    touchGuard?.startGuard()
-                    speakAndFinish("TouchGuard on kar diya boss.", "caring")
-                    return
-                } else if (lowerOffline == "touch guard off") {
-                    touchGuard?.stopGuard()
-                    speakAndFinish("TouchGuard band kar diya boss.", "caring")
-                    return
-                } else if (lowerOffline == "where are you") {
-                    maximizeMediaVolume()
-                    speakAndFinish("Boss, main yahan hoon!", "happy")
-                    return
-                }
-
-                val instantDecision = if (offlineHeard.isNotBlank()) {
-                    brain.tryInstantOfflineMatch(offlineHeard)
-                } else {
-                    null
-                }
-
-                val decision = if (instantDecision != null) {
-                    instantDecision
-                } else {
-                    overlayController?.updateState(RobotMood.THINKING, "Samajh rahi hoon...", 0.25f)
-                    brain.thinkWithGroqAudio(wavBytes, brain.getMemorySummary())
-                }
-
-                if (decision.action != "silent" && decision.userSaid.isNotBlank()) {
-                    lastUserTranscript.value = decision.userSaid
-                    val lowerSaid = decision.userSaid.lowercase()
-
-                    when {
-                        lowerSaid.contains("touch guard off") ||
-                            lowerSaid.contains("guard band") ||
-                            lowerSaid.contains("touchguard band") -> {
-                            touchGuard?.stopGuard()
-                            speakAndFinish("TouchGuard band kar diya boss.", "caring")
-                            return
-                        }
-                        lowerSaid.contains("touch guard") ||
-                            lowerSaid.contains("touchguard") ||
-                            lowerSaid.contains("koi touch kare") ||
-                            lowerSaid.contains("chhue to") -> {
-                            touchGuard?.startGuard()
-                            speakAndFinish("Theek hai boss, TouchGuard on kar diya.", "caring")
-                            return
-                        }
-                        lowerSaid.contains("kahan ho tum") ||
-                            lowerSaid.contains("where are you") ||
-                            lowerSaid.contains("kaha ho tum") -> {
-                            maximizeMediaVolume()
-                            speakAndFinish("Boss, main yahan hoon!", "happy")
-                            return
-                        }
-                    }
-
-                    overlayController?.updateState(RobotMood.THINKING, decision.userSaid, 0.25f)
-
-                    overlayController?.setPassThrough(true)
-                    val speakJob = serviceScope.launch {
-                        startSpeakingLipSync(decision.reply)
-                        brain.speakText(decision.reply, decision.mood)
-                        speakingAnimJob?.cancel()
-                        overlayController?.updateState(RobotMood.IDLE, "", 0f)
-                    }
-
-                    val outcome = try {
-                        executor.executeDecision(decision, brain)
-                    } finally {
-                        overlayController?.setPassThrough(false)
-                    }
-
-                    val finalReply = outcome.spokenOverride ?: decision.reply
-                    lastAssistantReply.value = finalReply
-                    brain.recordMemory(decision.userSaid, finalReply)
-
-                    if (outcome.spokenOverride != null && outcome.spokenOverride != decision.reply) {
-                        speakJob.cancel()
-                        brain.stopSpeaking()
-                        speakingAnimJob?.cancel()
-                        startSpeakingLipSync(finalReply)
-                        brain.speakText(finalReply, decision.mood)
-                        speakingAnimJob?.cancel()
-                        overlayController?.updateState(RobotMood.IDLE, "", 0f)
-                    } else {
-                        speakJob.join()
-                    }
-                }
-            }
-        } finally {
-            speakingAnimJob?.cancel()
-            isListeningNow.value = false
-            isProcessingCommand = false
-            overlayController?.setPassThrough(false)
-            overlayController?.updateState(RobotMood.IDLE, "", 0f)
-            updateNotification("Hey Max • Listening for 'Hey Max'")
-            syncWakeEngineWithPrefs()
+        if (playBeep) {
+            brain.playInstantWakeBeep()
         }
-    }
 
-    private suspend fun speakAndFinish(message: String, mood: String = "caring") {
-        lastAssistantReply.value = message
-        startSpeakingLipSync(message)
-        brain.speakText(message, mood)
-        speakingAnimJob?.cancel()
-        overlayController?.updateState(RobotMood.IDLE, "", 0f)
+        overlayController?.show()
+        overlayController?.updateState(RobotMood.THINKING, "Connecting live...", 0.35f)
+        updateNotification("Hey Max • Live Voice Active")
+
+        liveManager = GeminiLiveManager(
+            context = this,
+            executor = executor,
+            brain = brain,
+            onStateChanged = { mood, text, amp ->
+                serviceScope.launch(Dispatchers.Main) {
+                    overlayController?.updateState(mood, text, amp)
+                }
+            },
+            onSessionClosed = {
+                serviceScope.launch(Dispatchers.Main) {
+                    isListeningNow.value = false
+                    isProcessingCommand = false
+                    overlayController?.setPassThrough(false)
+                    overlayController?.updateState(RobotMood.IDLE, "", 0f)
+                    updateNotification("Hey Max • Listening for 'Hey Max'")
+                    syncWakeEngineWithPrefs()
+                }
+            }
+        )
+        liveManager?.startLiveSession()
     }
 
     private fun maximizeMediaVolume() {
@@ -388,133 +274,6 @@ class MaxService : Service() {
                 delay(110L)
             }
         }
-    }
-
-    private fun recordCommandFast(): Pair<ByteArray?, String> {
-        val sampleRate = 16000
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(3200)
-
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        } catch (_: Exception) {
-            return Pair(null, "")
-        }
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            return Pair(null, "")
-        }
-
-        val offlineRecognizer: Recognizer? = try {
-            wakeEngine?.getSharedModel()?.let { Recognizer(it, sampleRate.toFloat(), OFFLINE_QUICK_GRAMMAR) }
-        } catch (_: Exception) {
-            null
-        }
-
-        val pcmOut = ByteArrayOutputStream()
-        val buf = ShortArray(minBuf / 2)
-        var heardSpeech = false
-        var silenceMs = 0L
-        var rawOfflineText = ""
-        val startTime = System.currentTimeMillis()
-
-        try {
-            recorder.startRecording()
-            while (System.currentTimeMillis() - startTime < 5000L) {
-                val read = recorder.read(buf, 0, buf.size)
-                if (read > 0) {
-                    var maxAmp = 0
-                    val byteBuf = ByteBuffer.allocate(read * 2).order(ByteOrder.LITTLE_ENDIAN)
-                    for (i in 0 until read) {
-                        val s = buf[i]
-                        byteBuf.putShort(s)
-                        val a = abs(s.toInt())
-                        if (a > maxAmp) maxAmp = a
-                    }
-                    pcmOut.write(byteBuf.array())
-
-                    if (offlineRecognizer != null) {
-                        try {
-                            val isFinal = offlineRecognizer.acceptWaveForm(buf, read)
-                            val jsonStr = if (isFinal) offlineRecognizer.result else offlineRecognizer.partialResult
-                            val obj = JSONObject(jsonStr)
-                            val txt = (obj.optString("text", "").ifEmpty { obj.optString("partial", "") }).trim()
-                            if (txt.isNotBlank()) rawOfflineText = txt
-                        } catch (_: Exception) {
-                        }
-                    }
-
-                    val normAmp = (maxAmp / 11000f).coerceIn(0.18f, 1f)
-                    overlayController?.updateState(
-                        RobotMood.LISTENING,
-                        if (heardSpeech) "Sun rahi hoon..." else "Boliye Boss...",
-                        normAmp
-                    )
-
-                    val chunkMs = (read * 1000L) / sampleRate
-                    if (maxAmp > 950) {
-                        heardSpeech = true
-                        silenceMs = 0L
-                    } else if (heardSpeech) {
-                        silenceMs += chunkMs
-                        if (silenceMs >= 260L) break
-                    } else if (System.currentTimeMillis() - startTime > 2600L) {
-                        break
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        } finally {
-            try {
-                recorder.stop()
-                recorder.release()
-            } catch (_: Exception) {
-            }
-            try {
-                offlineRecognizer?.close()
-            } catch (_: Exception) {
-            }
-        }
-
-        if (!heardSpeech) return Pair(null, "")
-
-        val cleanOffline = if (rawOfflineText.contains("[unk]")) "" else rawOfflineText
-        return Pair(pcmToWav(pcmOut.toByteArray(), sampleRate), cleanOffline)
-    }
-
-     private fun pcmToWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
-        val totalDataLen = pcmData.size + 36
-        val byteRate = sampleRate * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray())
-            putInt(totalDataLen)
-            put("WAVE".toByteArray())
-            put("fmt ".toByteArray())
-            putInt(16)
-            putShort(1)
-            putShort(1)
-            putInt(sampleRate)
-            putInt(byteRate)
-            putShort(2)
-            putShort(16)
-            put("data".toByteArray())
-            putInt(pcmData.size)
-        }.array()
-
-        return ByteArrayOutputStream().apply {
-            write(header)
-            write(pcmData)
-        }.toByteArray()
     }
 
     private fun createNotificationChannel() {
@@ -540,6 +299,7 @@ class MaxService : Service() {
     }
 
     override fun onDestroy() {
+        liveManager?.stopLiveSession()
         try {
             unregisterReceiver(callStateReceiver)
         } catch (_: Exception) {
