@@ -21,9 +21,8 @@ data class UpdateInfo(
 
 object ForceUpdateChecker {
 
-    // Apne GitHub repo ka sahi naam yahan zaroor check kar lein:
     private const val UPDATE_JSON_URL =
-        "https://raw.githubusercontent.com/vishalkumawat001/YOUR_REPO_NAME/main/update.json"
+        "https://raw.githubusercontent.com/vishalkumawat112244-beep/Assistant-/main/update.json"
 
     @Volatile
     var isUpdateBlocked: Boolean = false
